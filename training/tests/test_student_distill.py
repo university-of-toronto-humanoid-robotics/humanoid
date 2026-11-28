@@ -19,10 +19,52 @@ from g1_comp.student_distill import FEATURES, FEATURES_V2, student_env_cfg  # no
 from g1_comp.student_replay import StudentReplay  # noqa: E402
 from g1_comp.student_trainer import (  # noqa: E402
   StudentTrainer, _replay_from_file, _save_atomic, bc_fraction, dagger_label_schedule,
+  resolve_exposure_schedule, rollout_step_counts, six_expert_weights,
 )
 
 
 class StudentDistillationTest(unittest.TestCase):
+  def test_six_expert_exposure_stages_and_checkpoint_anchor(self):
+    args = SimpleNamespace(profile="six", exposure_schedule_updates=1000)
+    schedule = resolve_exposure_schedule(args, "dagger", {"update": 2000})
+    self.assertEqual(schedule["start_update"], 2000)
+    first = six_expert_weights(2001, schedule)
+    middle = six_expert_weights(2251, schedule)
+    equal = six_expert_weights(2501, schedule)
+    self.assertEqual(six_expert_weights(2250, schedule), first)
+    self.assertEqual(six_expert_weights(2500, schedule), middle)
+    for weights, focused, other in ((first, 1 / 4, 1 / 8),
+                                    (middle, 5 / 24, 7 / 48),
+                                    (equal, 1 / 6, 1 / 6)):
+      self.assertAlmostEqual(sum(weights.values()), 1.0)
+      self.assertAlmostEqual(weights["flat"], focused)
+      self.assertAlmostEqual(weights["maze"], focused)
+      self.assertAlmostEqual(weights["ascend"], other)
+    self.assertEqual(rollout_step_counts(24, FEATURES_V2, first),
+                     {"ascend": 18, "descend": 18, "ramps": 18, "obstacles": 18,
+                      "maze": 36, "flat": 36})
+    self.assertEqual(sum(dagger_label_schedule(36, 4096, 20000, 3750).values()), 3750)
+    continued = resolve_exposure_schedule(args, "dagger", {"update": 2300, "exposure_schedule": schedule})
+    self.assertEqual(continued, schedule)
+    self.assertEqual(six_expert_weights(2301, continued), middle)
+
+  def test_weighted_replay_samples_each_expert_share(self):
+    replay = StudentReplay(100, FEATURES_V2)
+    for index, feature in enumerate(FEATURES_V2):
+      obs = torch.zeros((10, TemporalStudentActor.OBS_DIM))
+      obs[:, 0] = index
+      actions = torch.zeros((10, 29))
+      replay.add_dagger(feature, obs, actions)
+      replay.add_bc(feature, obs, actions, torch.arange(10) if feature != "flat" else torch.zeros(10, dtype=torch.long))
+    schedule = {"start_update": 0, "schedule_updates": 1000}
+    for update, expected in ((1, [12, 12, 12, 12, 24, 24]),
+                             (251, [14, 14, 14, 14, 20, 20]),
+                             (501, [16] * 6)):
+      weights = six_expert_weights(update, schedule)
+      for fraction in (0.0, 0.5, 1.0):
+        obs, _ = replay.sample(96, fraction, "cpu", weights)
+        self.assertEqual(torch.bincount(obs[:, 0].long(), minlength=6).tolist(), expected)
+
   def test_maze_episode_route_stays_in_one_section(self):
     train = rpl_maze_env_cfg()
     play = rpl_maze_env_cfg(play=True)

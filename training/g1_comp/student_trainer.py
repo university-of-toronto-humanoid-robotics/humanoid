@@ -24,16 +24,42 @@ from mjlab.tasks.registry import load_rl_cfg, load_runner_cls
 from .student_actor import TemporalStudentActor
 from .student_distill import FEATURES, FEATURES_V2, TASKS, student_env_cfg
 from .student_mapping.observation import StudentMapCfg
-from .student_replay import StudentReplay
+from .student_replay import StudentReplay, _weighted_split_count
 
 
 def bc_fraction(update: int, decay_updates: int = 1000) -> float:
   return 0.5 - 0.4 * min(update / decay_updates, 1.0)
 
 
-def dagger_label_schedule(rollout_steps: int, num_envs: int, replay_capacity: int) -> dict[int, int]:
+def six_expert_weights(update: int, schedule: dict) -> dict[str, float]:
+  """Use the 25/25, 20.83/14.58, then equal three-stage exposure schedule."""
+  duration = schedule["schedule_updates"]
+  elapsed = max(update - schedule["start_update"] - 1, 0)
+  if duration and elapsed < duration / 4:
+    flat = maze = 1 / 4
+    other = 1 / 8
+  elif duration and elapsed < duration / 2:
+    flat = maze = 5 / 24
+    other = 7 / 48
+  else:
+    flat = maze = other = 1 / 6
+  return {feature: flat if feature == "flat" else maze if feature == "maze" else other
+          for feature in FEATURES_V2}
+
+
+def rollout_step_counts(rollout_steps: int, features: tuple[str, ...],
+                        weights: dict[str, float]) -> dict[str, int]:
+  counts = _weighted_split_count(rollout_steps * len(features), [weights[f] for f in features])
+  if any(count < 1 for count in counts):
+    raise ValueError("Each expert needs at least one rollout step per update")
+  return dict(zip(features, counts, strict=True))
+
+
+def dagger_label_schedule(rollout_steps: int, num_envs: int, replay_capacity: int,
+                          label_budget: int | None = None) -> dict[int, int]:
   """Sample across the rollout and retain about eight updates in replay."""
-  budget = min(max(1, replay_capacity // 8), rollout_steps * num_envs)
+  budget = min(max(1, replay_capacity // 8 if label_budget is None else label_budget),
+               rollout_steps * num_envs)
   groups = min(rollout_steps, budget, max(4, math.ceil(budget / num_envs)))
   schedule = {}
   for group in range(groups):
@@ -63,6 +89,8 @@ def add_common_args(parser: argparse.ArgumentParser):
   parser.add_argument("--logger", choices=("tensorboard", "wandb", "none"), default="tensorboard")
   parser.add_argument("--wandb-project", default="humanoid-student")
   parser.add_argument("--resume", type=Path, help="Full checkpoint of the same stage")
+  parser.add_argument("--exposure-schedule-updates", type=int, default=0,
+                      help="Six-expert DAgger stage span: 25/25/50 percent; 0 keeps equal exposure")
 
 
 def validate_args(args, stage):
@@ -75,21 +103,42 @@ def validate_args(args, stage):
       raise ValueError(f"{name} must be positive")
   if args.learning_rate <= 0:
     raise ValueError("learning_rate must be positive")
+  if args.exposure_schedule_updates < 0:
+    raise ValueError("Exposure schedule updates cannot be negative")
+  if args.exposure_schedule_updates and (stage != "dagger" or args.profile != "six"):
+    raise ValueError("Exposure schedule is only available for six-expert DAgger")
   for feature in features:
     path = getattr(args, f"teacher_{feature}")
     if path is None or not path.is_file():
       raise FileNotFoundError(f"Missing {feature} expert: {path}")
   if stage == "dagger":
-    if args.resume and (args.init_mode or args.bc_checkpoint or args.bc_demo_checkpoint):
+    if args.resume and (args.init_mode or args.bc_checkpoint or args.bc_demo_checkpoint or args.student_checkpoint):
       raise ValueError("--resume cannot be combined with a DAgger start mode")
     if not args.resume:
       args.init_mode = args.init_mode or "scratch"
-      if args.init_mode != "scratch" and not args.bc_checkpoint:
+      if args.init_mode in ("bc-weights", "bc-with-demos") and not args.bc_checkpoint:
         raise ValueError("BC initialization requires --bc-checkpoint")
-      if args.init_mode == "scratch" and args.bc_checkpoint:
-        raise ValueError("Scratch mode cannot take a BC checkpoint")
+      if args.init_mode == "student-weights" and not args.student_checkpoint:
+        raise ValueError("Student weight initialization requires --student-checkpoint")
+      if args.init_mode not in ("bc-weights", "bc-with-demos") and args.bc_checkpoint:
+        raise ValueError("BC checkpoint requires a BC start mode")
+      if args.init_mode != "student-weights" and args.student_checkpoint:
+        raise ValueError("Student checkpoint requires the student-weights start mode")
       if args.init_mode != "bc-with-demos" and args.bc_demo_checkpoint:
         raise ValueError("--bc-demo-checkpoint is only for bc-with-demos")
+
+
+def resolve_exposure_schedule(args, stage: str, saved: dict | None) -> dict | None:
+  """Start a new DAgger schedule at the checkpoint, or continue its saved one."""
+  if stage != "dagger" or args.profile != "six":
+    return None
+  existing = saved.get("exposure_schedule") if saved else None
+  if existing is not None:
+    return existing
+  return {
+    "start_update": saved["update"] if saved else 0,
+    "schedule_updates": args.exposure_schedule_updates,
+  }
 
 
 def _rng_state():
@@ -199,6 +248,7 @@ class StudentTrainer:
         raise ValueError("Full resume requires the original --learning-rate")
       if self.saved.get("map_config", asdict(StudentMapCfg())) != asdict(StudentMapCfg()):
         raise ValueError("Student map settings changed since this checkpoint")
+    self.exposure_schedule = resolve_exposure_schedule(args, stage, self.saved)
     self.run_dir = args.run_dir or (args.resume.parent.parent if args.resume else
                    Path(__file__).resolve().parents[1] /
                    ("logs/student_distill_v2" if args.profile == "six" else "logs/student_distill") / stage /
@@ -224,6 +274,13 @@ class StudentTrainer:
       self.replay.load_state_dict(self.saved_replay)
       self.start_update = self.saved["update"]
       _restore_rng(self.saved["rng"])
+    elif stage == "dagger" and args.init_mode == "student-weights":
+      source = torch.load(args.student_checkpoint, map_location="cpu", weights_only=False)
+      if (source.get("observation_dim", 1600) != TemporalStudentActor.OBS_DIM or
+          source.get("stage") not in ("bc", "dagger") or
+          source.get("map_config", asdict(StudentMapCfg())) != asdict(StudentMapCfg())):
+        raise ValueError("Student checkpoint has a different observation architecture")
+      self.student.load_state_dict(source["student"])
     elif stage == "dagger" and args.init_mode != "scratch":
       source = torch.load(args.bc_checkpoint, map_location="cpu", weights_only=False)
       if source.get("observation_dim", 1600) != TemporalStudentActor.OBS_DIM:
@@ -251,7 +308,8 @@ class StudentTrainer:
                               id=self.saved.get("wandb_run_id") if self.saved else None,
                               resume="allow" if self.saved else None,
                               config={"stage": stage, "profile": args.profile, "num_envs": args.num_envs,
-                                      "replay_capacity": args.replay_capacity})
+                                      "replay_capacity": args.replay_capacity,
+                                      "exposure_schedule": self.exposure_schedule})
 
   def close(self):
     for pool in getattr(self, "pools", {}).values():
@@ -261,18 +319,30 @@ class StudentTrainer:
     if getattr(self, "wandb", None):
       self.wandb.finish()
 
-  def collect(self):
+  def exposure_weights(self, update: int) -> dict[str, float]:
+    features = getattr(self, "features", tuple(self.pools))
+    schedule = getattr(self, "exposure_schedule", None)
+    if schedule is None:
+      return {feature: 1 / len(features) for feature in features}
+    return six_expert_weights(update, schedule)
+
+  def collect(self, update: int = 1):
     stats = {}
+    weights = self.exposure_weights(update)
+    steps_by_feature = (rollout_step_counts(self.args.rollout_steps, tuple(self.pools), weights)
+                        if self.stage == "dagger" else
+                        {feature: self.args.rollout_steps for feature in self.pools})
     with torch.inference_mode():
       for feature, pool in self.pools.items():
         observed, labeled, levels = [], [], []
         label_schedule = ({} if self.stage == "bc" else dagger_label_schedule(
-          self.args.rollout_steps, pool.env.num_envs, self.args.replay_capacity
+          steps_by_feature[feature], pool.env.num_envs, self.args.replay_capacity,
+          round(self.args.replay_capacity / 8 * len(self.pools) * weights[feature]),
         ))
         completions = torch.zeros((), device=self.device)
         falls = torch.zeros((), device=self.device)
         resets = torch.zeros((), device=self.device)
-        for step in range(self.args.rollout_steps):
+        for step in range(steps_by_feature[feature]):
           student_input = pool.obs["student"]
           action = pool.teacher(pool.obs) if self.stage == "bc" else self.student(pool.obs)
           if self.stage == "bc":
@@ -296,6 +366,9 @@ class StudentTrainer:
         else:
           self.replay.add_dagger(feature, observations, actions)
         stats[f"{feature}/resets"] = int(resets.item())
+        stats[f"{feature}/rollout_steps"] = steps_by_feature[feature]
+        stats[f"{feature}/labelled_examples"] = len(observations)
+        stats[f"exposure/{feature}"] = weights[feature]
         stats[f"{feature}/successes"] = int(completions.item())
         stats[f"{feature}/falls"] = int(falls.item())
         stats[f"{feature}/mean_level"] = float(pool.levels().float().mean())
@@ -312,7 +385,10 @@ class StudentTrainer:
     loss_sum = 0.0
     self.student.train()
     for _ in range(self.args.gradient_steps):
-      observations, labels = self.replay.sample(self.args.batch_size, fraction, self.device)
+      observations, labels = self.replay.sample(
+        self.args.batch_size, fraction, self.device,
+        self.exposure_weights(update) if self.stage == "dagger" else None,
+      )
       obs = TensorDict({"student": observations}, batch_size=[len(observations)])
       prediction = self.student(obs)
       loss = F.mse_loss(prediction, labels)
@@ -335,6 +411,7 @@ class StudentTrainer:
              "init_mode": self.args.init_mode if self.stage == "dagger" else None,
              "num_envs": self.args.num_envs, "teacher_paths": self.source_paths,
              "teacher_hashes": self.teacher_hashes,
+             "exposure_schedule": self.exposure_schedule,
              "learning_rate": self.args.learning_rate, "map_config": asdict(StudentMapCfg()),
              "student": self.student.state_dict(), "optimizer": self.optimizer.state_dict(),
              "demo_file": demo_path.name,
@@ -353,7 +430,7 @@ class StudentTrainer:
       raise ValueError("--updates must exceed the checkpoint's completed updates")
     try:
       for update in range(self.start_update + 1, self.args.updates + 1):
-        rollout_stats = self.collect()
+        rollout_stats = self.collect(update)
         if self.stage == "bc" and any(min(c) == 0 for c in self.replay.bc_coverage().values()):
           raise RuntimeError("BC needs examples from all levels; increase --num-envs")
         metrics = {**rollout_stats, **self.optimize(update)}

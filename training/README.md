@@ -311,8 +311,17 @@ training notebook; runs save under `logs/rsl_rl/rpl_maze/`.
 The separate [six-expert student notebook](notebooks/train_student_v2.ipynb)
 adds `RPL-Maze` and `G1-Flat-HeightMap` to the existing four terrain experts.
 The flat expert keeps its randomized forward, lateral, and heading commands;
-the maze expert follows the doorway route. BC and DAgger sample equally from
-all six experts. Its runs and replay files live under
+the maze expert follows the doorway route. BC samples equally from all six.
+In DAgger, the v2 notebook can schedule flat and maze at 25% each for the first
+quarter of updates, 20.83% each for the next quarter, and all six equally for
+the remaining half. The other four experts split the remaining share in each
+stage. The schedule controls rollout steps, teacher labels, and replay minibatches;
+the six simulator pools stay the same size so full resume preserves their
+curriculum levels. A full resume continues its saved schedule. Starting from an
+older checkpoint begins a new schedule at that checkpoint's update. To change
+teachers or initialize six experts from a compatible four-expert student, use
+`DAgger: current student weights (new run)`; it loads student weights and starts
+new optimizer, replay, and curriculum state. Runs and replay files live under
 `MyDrive/humanoid/logs/student_distill_v2/`, and the notebook checks that a
 selected checkpoint belongs to the six-expert profile. The original
 `train_student.ipynb` continues to use the four-expert profile. Until an

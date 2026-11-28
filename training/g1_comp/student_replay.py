@@ -1,6 +1,8 @@
-"""Bounded, CPU-backed action imitation replay with equal terrain sampling."""
+"""Bounded, CPU-backed action imitation replay with configurable terrain sampling."""
 
 from __future__ import annotations
+
+import math
 
 import torch
 
@@ -68,6 +70,20 @@ def _split_count(total: int, buckets: int) -> list[int]:
   return counts
 
 
+def _weighted_split_count(total: int, weights: list[float]) -> list[int]:
+  """Split an integer budget according to proportions, preserving its total."""
+  if not weights or any(not math.isfinite(w) or w <= 0 for w in weights):
+    raise ValueError("Terrain weights must be positive and finite")
+  scale = sum(weights)
+  exact = [total * w / scale for w in weights]
+  counts = [math.floor(value) for value in exact]
+  remainder = total - sum(counts)
+  by_fraction = sorted(range(len(weights)), key=lambda i: exact[i] - counts[i], reverse=True)
+  for index in by_fraction[:remainder]:
+    counts[index] += 1
+  return counts
+
+
 class StudentReplay:
   def __init__(self, per_terrain_capacity: int, features: tuple[str, ...] = FEATURES):
     self.per_terrain_capacity = per_terrain_capacity
@@ -85,14 +101,22 @@ class StudentReplay:
   def add_dagger(self, feature: str, obs: torch.Tensor, actions: torch.Tensor):
     self.dagger[feature].add(obs, actions)
 
-  def sample(self, batch_size: int, bc_fraction: float, device: str):
+  def sample(self, batch_size: int, bc_fraction: float, device: str,
+             feature_weights: dict[str, float] | None = None):
     if batch_size < 1 or not 0 <= bc_fraction <= 1:
       raise ValueError("Invalid batch size or BC fraction")
     bc_count = round(batch_size * bc_fraction)
     if bc_fraction == 1:
       bc_count = batch_size
-    terrain_bc = _split_count(bc_count, len(self.features))
-    terrain_dagger = _split_count(batch_size - bc_count, len(self.features))
+    if feature_weights is None:
+      terrain_bc = _split_count(bc_count, len(self.features))
+      terrain_dagger = _split_count(batch_size - bc_count, len(self.features))
+    else:
+      if set(feature_weights) != set(self.features):
+        raise ValueError("Terrain weights must name every expert exactly once")
+      weights = [feature_weights[feature] for feature in self.features]
+      terrain_bc = _weighted_split_count(bc_count, weights)
+      terrain_dagger = _weighted_split_count(batch_size - bc_count, weights)
     parts = []
     for i, feature in enumerate(self.features):
       available = [ring for ring in self.bc[feature] if len(ring)]
