@@ -321,7 +321,7 @@ The operator side doesn't change. On the robot side:
 |---|---|---|
 | Walking, `/cmd_vel` | `walk_controller` | the same node |
 | Status line | `robot_status`, from `/lowstate` and FAST-LIO | the same node |
-| Camera | the sim renders it | `realsense2_camera` (to add to the image and to `g1.launch.py sim:=false`), plus a fixed transform `d435_link → head_camera_link` |
+| Camera | the sim renders it | `realsense2_camera`, started by `g1.launch.py sim:=false` with a fixed transform `d435_link → head_camera_link` |
 | Compressed video | `image_transport republish`, started by `g1.launch.py` | the driver's own |
 | Reset after a fall | SHARE / `r` | none: people and the real gantry |
 | Network | private to this PC | the robot's domain over Wi-Fi: see Things to know |

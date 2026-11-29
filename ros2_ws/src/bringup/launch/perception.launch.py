@@ -107,6 +107,15 @@ def generate_launch_description():
         condition=UnlessCondition(lidar_upside_down),
     )
 
+    # The head camera (D435i) looks down at the ground ahead and sees the robot's hands and feet; drop them before
+    # elevation mapping. Upright-LiDAR bags have no camera.
+    depth_self_filter = Node(
+        package='bridge',
+        executable='depth_self_filter',
+        parameters=[{'use_sim_time': use_sim_time}],
+        condition=IfCondition(lidar_upside_down),
+    )
+
     # Elevation mapping node
     elevation_mapping = Node(
         package='elevation_mapping_cupy',
@@ -150,6 +159,7 @@ def generate_launch_description():
         body_to_pelvis_upright,
         self_filter_g1,
         self_filter_none,
+        depth_self_filter,
         fast_lio,
         elevation_mapping,
         height_scan,

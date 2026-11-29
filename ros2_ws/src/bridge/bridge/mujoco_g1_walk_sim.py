@@ -53,6 +53,7 @@ OPERATOR_TICKS = 4          # the operator's /cmd_vel and the true scan go out e
 START_AFTER_ODOMETRY = 1.0  # s the operator waits after FAST-LIO's first pose before starting the controller
 MODE_MACHINE = 5            # what a 29-joint G1 reports as its type in /lowstate
 CAMERA_TICKS = 7            # the head camera renders every 7th physics step: about 29 Hz
+DEPTH_TICKS = 13            # and its depth point cloud every 13th: about 15 Hz, as the robot's driver is set
 LIFT_TIME = 3.0             # s the gantry takes to lift a fallen robot upright (respawn): slow enough for FAST-LIO
 LIFT_SETTLE = 1.0           # s it then hangs still before the controller starts again
 N = len(g1.JOINTS)
@@ -131,8 +132,10 @@ class G1WalkSim(Node):
         self.scripted = getattr(self.motion, 'publishes', True)
         self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10) if self.scripted else None
         self.gt_pub = self.create_publisher(Odometry, '/ground_truth/odom', 10)
-        # The head camera, for the operator: camera:=false (or no GPU or display) runs without it.
-        self.camera = HeadCamera(self, self.model) if self.declare_parameter('camera', True).value else None
+        # The head camera: the operator's view and the depth cloud for the map. camera:=false (or no GPU or
+        # display) runs without it, and so the map then has the LiDAR alone.
+        self.camera = (HeadCamera(self, self.model, seed) if self.declare_parameter('camera', True).value
+                       else None)
         self.true_scan_pub = self.create_publisher(Float32MultiArray, '/ground_truth/height_scan',
                                                    qos_profile_sensor_data)
         self.create_subscription(Odometry, '/Odometry', self.on_odometry, 100)
@@ -373,6 +376,8 @@ class G1WalkSim(Node):
             self.record_ground_truth(t)
             if self.camera is not None and tick % CAMERA_TICKS == 0:
                 self.camera.render(self.data, to_stamp(t))
+            if self.camera is not None and tick % DEPTH_TICKS == 0:
+                self.camera.render_depth(self.data, to_stamp(t))
 
             if tick % SLICE_TICKS == 0:
                 if slices == FRAME_SLICES:

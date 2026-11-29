@@ -21,6 +21,12 @@
         topic_name: '/cloud_self_filtered'     # FAST-LIO's scan in the sensor frame (cupy's noise model expects that),
                                                # without the robot's own body (bridge/self_filter.py)
         data_type: pointcloud
+      d435:
+        topic_name: '/depth_self_filtered'     # the head camera's depth cloud, in its optical frame, without the
+                                               # robot's limbs (bridge/depth_self_filter.py). It sees the ground
+                                               # from about 0.3 m ahead, inside the LiDAR's 0.94 m blind zone.
+        data_type: pointcloud                  # sensor_noise_factor (one for all sensors) suits it: its points
+                                               # are all within 3.5 m
 
     publishers:
       elevation_map_raw:

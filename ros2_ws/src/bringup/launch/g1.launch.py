@@ -123,7 +123,27 @@ def setup(context):
         )]
     else:
         hardware = [IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(
-            get_package_share_directory('livox_ros_driver2'), 'launch_ROS2', 'msg_MID360_launch.py')))]
+            get_package_share_directory('livox_ros_driver2'), 'launch_ROS2', 'msg_MID360_launch.py'))),
+        # The head camera (D435i): color for the operator, depth for the elevation map. Depth 424 x 240 halved by the
+        # decimation filter is plenty for 5 cm cells and light on the Jetson. Same topics and frames as the sim's.
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
+            launch_arguments={
+                'camera_namespace': 'g1', 'camera_name': 'head_camera',
+                'rgb_camera.color_profile': '640x360x15',
+                'depth_module.depth_profile': '424x240x15',
+                'decimation_filter.enable': 'true',
+                'pointcloud.enable': 'true',
+                'enable_infra1': 'false', 'enable_infra2': 'false', 'enable_gyro': 'false', 'enable_accel': 'false',
+            }.items(),
+        ),
+        # The driver publishes head_camera_link -> its optical frames; the URDF has torso_link -> d435_link.
+        Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            arguments=['--frame-id', 'd435_link', '--child-frame-id', 'head_camera_link'],
+        )]
 
     return hardware + [
         Node(package='bridge', executable='joint_state_bridge', parameters=[time]),

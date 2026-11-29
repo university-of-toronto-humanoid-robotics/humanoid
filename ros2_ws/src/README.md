@@ -30,8 +30,13 @@ The real G1 gives us three things and takes one:
   the URDF's `d435_link` and publishes what Intel's `realsense2_camera` driver would, as
   `/g1/head_camera/color/{image_raw,camera_info}`, with the frames `head_camera_link` and
   `head_camera_color_optical_frame`. `g1.launch.py` adds the compressed stream (`image_raw/compressed`) that the
-  driver adds on the robot. It renders with `MUJOCO_GL` (`egl` in the Linux container); without a GPU or display,
-  the sim runs on without it.
+  driver adds on the robot. It renders with `MUJOCO_GL` (`egl` in the Linux container, and set it yourself outside
+  it); without a GPU or display, the sim runs on without it, and the map has the LiDAR alone.
+- **The head camera's depth** goes into the elevation map with the LiDAR's scan. It sees the ground from about 0.3 m
+  ahead, inside the LiDAR's 0.94 m blind zone. The sim publishes the point cloud the driver gives on the robot
+  (`/g1/head_camera/depth/color/points`: depth 424 x 240, decimated to 212 x 120, about 15 Hz, with D435i-like noise).
+  `bridge/depth_self_filter` drops the robot's arms, legs and feet from it (capsules around the limbs, placed by TF at
+  the cloud's time) and publishes `/depth_self_filtered`, which the map reads.
 - **For testing only,** the sim also publishes `/clock`, `/ground_truth/odom` and `/ground_truth/height_scan`, and ends with a report: FAST-LIO's error against the true pose, and `/height_scan`'s against the true terrain.
 
 There is a second, simpler sim for perception alone:
