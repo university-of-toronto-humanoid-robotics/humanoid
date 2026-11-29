@@ -25,6 +25,8 @@ STAIR_SPEED = 0.30  # m/s through the stairs after C2
 CRUISE_SPEED = 0.30  # m/s on the rest of the route
 SPEED_KP = 0.8
 SPEED_FILTER_SECONDS = 0.30
+YAW_RATE_KP = 0.8
+YAW_RATE_FILTER_SECONDS = 0.30
 
 
 def obstacle_mask(heights: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -230,7 +232,9 @@ class RouteFollower:
            self.paths["outbound"].goal_s[goals[self.goal_index]["id"]] < start_s - 1e-6):
       self.goal_index += 1
     self.target_vx = 0.0
+    self.target_yaw_rate = 0.0
     self.filtered_vx: float | None = None
+    self.filtered_yaw_rate: float | None = None
 
   def _goals(self) -> list[dict]:
     points = self.route["waypoints"]
@@ -239,8 +243,9 @@ class RouteFollower:
     return [p for p in reversed(points[:-1]) if p["kind"] in {"goal", "start"}]
 
   def update(self, cad_xy: np.ndarray, yaw: float, measured_vx: float | None = None,
-             dt: float = 0.02) -> Command:
+             dt: float = 0.02, measured_yaw_rate: float | None = None) -> Command:
     if self.phase == "complete":
+      self.target_yaw_rate = 0.0
       return Command(0, 0, 0, 0, 1, "complete", None)
     goals = self._goals()
     while self.goal_index < len(goals):
@@ -253,9 +258,12 @@ class RouteFollower:
         self.phase = "return"
         self.progress_s = 0.0
         self.goal_index = 0
+        self.filtered_vx = None
+        self.filtered_yaw_rate = None
         goals = self._goals()
       else:
         self.phase = "complete"
+        self.target_yaw_rate = 0.0
         return Command(0, 0, 0, 0, 1, "complete", None)
 
     path = self.paths[self.phase]
@@ -296,6 +304,20 @@ class RouteFollower:
       vx = float(np.clip(vx + SPEED_KP * (vx - self.filtered_vx), 0.0, max_vx))
     else:
       self.filtered_vx = None
-    yaw_rate = float(np.clip(2.0 * heading_error, -1.0, 1.0))
+    target_yaw_rate = float(np.clip(2.0 * heading_error, -1.0, 1.0))
+    self.target_yaw_rate = target_yaw_rate
+    yaw_rate = target_yaw_rate
+    if measured_yaw_rate is not None:
+      if self.filtered_yaw_rate is None:
+        self.filtered_yaw_rate = target_yaw_rate
+      else:
+        alpha = 1.0 - math.exp(-dt / YAW_RATE_FILTER_SECONDS)
+        self.filtered_yaw_rate += alpha * (measured_yaw_rate - self.filtered_yaw_rate)
+      yaw_rate = float(np.clip(
+        target_yaw_rate + YAW_RATE_KP * (target_yaw_rate - self.filtered_yaw_rate),
+        -1.0, 1.0,
+      ))
+    else:
+      self.filtered_yaw_rate = None
     fraction = (self.progress_s + (path.length if self.phase == "return" else 0.0)) / (2 * path.length)
     return Command(vx, vy, yaw_rate, cross_track, float(fraction), self.phase, goal_id)

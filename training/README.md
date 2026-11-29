@@ -13,6 +13,57 @@ Two Colab notebooks serve different policy families:
 - [colab/train_g1.ipynb](colab/train_g1.ipynb) trains the new `Flat`, `Open`,
   `Competition`, and related tasks. Keep checkpoints within the same task family.
 
+### Depth-augmented student experiment
+
+[`notebooks/train_student_depth.ipynb`](notebooks/train_student_depth.ipynb)
+replicates the six-expert BC/DAgger Colab workflow with depth-specific scripts,
+checkpoint selectors, and smaller defaults. The underlying
+`scripts/train_student_depth_bc.py` and `scripts/train_student_depth_dagger.py`
+run a separate BC/DAgger student that keeps the existing five 33×21 map frames
+and proprioception history, and adds one 64×64 depth frame. The depth camera is
+fixed to the torso at 65° below torso forward with a 42° square field of view.
+The camera mount pitch is sampled independently on episode reset from a
+65°-mean Gaussian with 1.5° standard deviation and clipped to 61–69°.
+Mount roll/yaw offsets use 0.75° standard deviations clipped to ±2°.
+This randomizes the simulated camera orientation, not a robot head joint.
+Valid depths are clipped to **0.2–5 m** and divided by 5; invalid returns
+become far range. The 65° mount and 42° vertical field of view aim rays from
+roughly 44° to 86° below torso forward, so the visible ground is normally
+within a few metres. The 5 m cap preserves distances to walls and remains
+useful when the torso tilts. This is a training range, not a claim about the
+physical camera's calibrated range.
+Training adds per-pixel Gaussian noise (2 cm standard deviation, clipped to
+±4 cm), replaces 3% of pixels with zero (8% in the outer five-pixel border),
+replaces 1% of whole frames with zero, and delays the depth term by 0–1 policy
+step (0–20 ms at 50 Hz). A four-block CNN produces a 128-value depth embedding; the
+existing temporal map encoder produces another 128 values. Together with the
+214 state values, the policy MLP receives 470 latent values and outputs the
+same 29 joint actions. The new observation has 7,775 values. Old student
+checkpoints and replay demos cannot initialize or resume this actor.
+
+Run from `training/` with the same expert arguments as the original student
+scripts. For example, a small four-expert BC smoke run is:
+
+```bash
+python scripts/train_student_depth_bc.py --profile four --device cuda:0 \
+  --num-envs 40 --updates 10 --rollout-steps 24 --batch-size 64 \
+  --teacher-ascend models/RPL/ascend/model_v5_1998_best.pt \
+  --teacher-descend models/RPL/descend/model_v2_3496_best.pt \
+  --teacher-ramps models/RPL/ramps/model_v2_3498_best.pt \
+  --teacher-obstacles models/RPL/obstacles/model_1998.pt
+```
+
+Use `train_student_depth_dagger.py` with the same teacher arguments and
+`--init-mode bc-weights --bc-checkpoint <depth-student-BC.pt>` to continue in a
+new DAgger run; it also accepts the original trainer's scratch, student-weights,
+BC-with-demos and full-resume options. The new scripts default to 8,000 replay
+samples per terrain (instead of 50,000) because each depth-bearing observation
+is much larger. They save under `logs/student_depth_distill/<stage>/` unless
+`--run-dir` is set. Start with few environments: rendering depth for every
+parallel robot increases GPU work and memory. The listed ramp teacher predates
+the current walled 2D ramp field and should be replaced after retraining.
+There is no student course evaluator for this new actor yet.
+
 ### RPL terrain experts
 
 The opt-in ROS-like elevation-map prototype for a future student is documented
@@ -471,7 +522,7 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard
 | `/g1/head_camera/camera_info` | `sensor_msgs/CameraInfo` | Intrinsics (42° vertical field of view) |
 | `/cmd_vel` | `geometry_msgs/Twist` | Forward and sideways speed (m/s) and turning rate (rad/s). The robot stops 0.5 s after the last message |
 
-The real camera looks steeply down, so you see the floor from about 0.5 to 2.5 m ahead and never the horizon. To try another angle: `G1_FPV_PITCH=20` in front of the command (degrees below level). Works on the new tasks only.
+The camera looks steeply down, so you see the floor from about 0.5 to 2.5 m ahead and never the horizon. To try another angle: `G1_FPV_PITCH=65` in front of the command (degrees below torso forward). The viewer slider can also change the angle for a session. The [camera mount alignment note](../docs/g1-camera-mount.md) records the 47.6° model default, the preferred 65° setting, and how it relates to the ROS simulation and physical mount.
 
 ---
 

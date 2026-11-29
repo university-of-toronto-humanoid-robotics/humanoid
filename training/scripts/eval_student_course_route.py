@@ -17,6 +17,7 @@ import torch
 from evaluation.route import ROUTE, CourseMap, build_paths, load_route, start_before_waypoint
 from evaluation.student_course import student_course_env_cfg
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
+from g1_comp.camera import head_camera_cfg
 from g1_comp.student_actor import TemporalStudentActor
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
@@ -31,17 +32,31 @@ class StudentRouteViewer(StudentMapOverlay, RouteViewer):
 
   map_color = (255, 80, 220)  # distinguish it from the cyan outbound route
 
+  def setup(self) -> None:
+    super().setup()
+    # A paused viewer does not submit scene updates. Sync the robot mesh to the
+    # environment's reset pose so it aligns with the route and height-map dots.
+    sim = self.env.unwrapped.sim
+    self._scene.update(sim.data)
+    self._camera_overlays.update(sim.data, self._scene.env_idx, self._scene._scene_offset)
+    self._server.flush()
+
 
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--checkpoint", type=Path, required=True,
                       help="BC or DAgger student_*.pt weights checkpoint")
-  parser.add_argument("--map-mode", choices=("clean", "corrupted"), default="corrupted")
+  parser.add_argument("--map-mode", choices=("clean", "corrupted", "corrupted-mid-leg-cap"),
+                      default="corrupted")
   parser.add_argument("--route", type=Path, default=ROUTE)
   parser.add_argument("--start-waypoint", help="Start before an outbound route waypoint, e.g. P8")
   parser.add_argument("--start-lead-m", type=float, default=0.5,
                       help="Distance before the chosen waypoint; 0 starts at it (default: 0.5)")
   parser.add_argument("--viewer", choices=("viser", "native", "none"), default="viser")
+  parser.add_argument("--head-camera", action="store_true",
+                      help="Show RGB and depth from the simulated head camera in Viser")
+  parser.add_argument("--start-paused", action="store_true",
+                      help="Open Viser without advancing physics or the route controller")
   parser.add_argument("--max-seconds", type=float, default=300.0)
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--output", type=Path)
@@ -61,6 +76,8 @@ def main() -> None:
         f"{returning.length:.2f} m back; smoothed corners: {', '.join(smoothed) or 'none'}")
   torch.manual_seed(args.seed)
   cfg = student_course_env_cfg(args.map_mode)
+  if args.head_camera:
+    cfg.scene.sensors = (cfg.scene.sensors or ()) + (head_camera_cfg(),)
   if start is not None:
     configure_course_spawn(cfg, course, start)
     print(f"Starting {args.start_lead_m:.2f} m before {args.start_waypoint} at "
@@ -92,6 +109,12 @@ def main() -> None:
     try:
       if args.viewer == "viser":
         viewer = StudentRouteViewer(evaluator)
+        if args.map_mode == "clean":
+          viewer.map_heading = "Ground truth elevation map"
+          viewer.map_description = "Exact terrain heights, including the 0.6 m circle"
+        if args.start_paused:
+          evaluator.policy(env.get_observations())  # populate the map without stepping physics
+          viewer.pause()
         print(f"Open http://localhost:{viewer._server.get_port()} to see the route and robot.")
         viewer.run()
       elif args.viewer == "native":

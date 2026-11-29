@@ -3,7 +3,7 @@
 This runs a compatible G1 height-map checkpoint through the competition course
 along the predetermined outbound and return route in `mobility_route.json`. A
 pure-pursuit-style look-ahead controller turns the route into velocity commands;
-proportional feedback adjusts the forward command toward the target speed.
+proportional feedback adjusts forward and yaw commands toward their target speeds.
 
 ## Run with a checkpoint
 
@@ -21,6 +21,18 @@ python scripts/eval_course_route.py --viewer viser \
   --checkpoint models/old/best_g1_rough_heightmap/model_5996.pt
 ```
 
+To view the simulated head camera and its moving green ground-footprint outline:
+
+```bash
+python scripts/eval_course_route.py --viewer viser --head-camera \
+  --checkpoint models/old/g1_open_heightmap/model_10992.pt --no-log
+```
+
+Open **Controls → Camera Feeds** for RGB/depth. The **Camera ground footprint** checkbox
+under **Mobility route** controls the green outline. It projects the camera's
+field of view onto the nearby ground; walls and obstacles may occlude parts of
+the actual image.
+
 On macOS, use `mjpython` for a local MuJoCo window:
 
 ```bash
@@ -37,6 +49,7 @@ has the same policy observation and action layout.
 |---|---|
 | `--checkpoint PATH` | Model to evaluate; defaults to `models/old/best_g1_rough_heightmap/model_5996.pt`. |
 | `--viewer OPTION` | `viser` (browser, default), `native` (local MuJoCo window), or `none`. Use `mjpython` with `native` on macOS. |
+| `--head-camera` | Add the simulated head camera and show its RGB/depth feeds in Viser. `G1_FPV=1` also enables it. |
 | `--route PATH` | Route JSON; defaults to `evaluation/mobility_route.json`. |
 | `--start-waypoint ID` | Spawn before an outbound waypoint such as `P8`; omit to start at `S`. |
 | `--start-lead-m N` | Spawn this many metres before the waypoint along the route (default `0.5`; use `0` for the exact waypoint). |
@@ -60,13 +73,15 @@ the separate `demos_*.pt` file is not needed for playback.
 The same `--start-waypoint` and `--start-lead-m` options work for the student.
 Starting before an obstacle gives its map history time to fill in.
 
-From `training/`, run either map mode in Viser:
+From `training/`, choose a map mode in Viser:
 
 ```bash
 python scripts/eval_student_course_route.py \
   --checkpoint /path/to/student_1000.pt --map-mode corrupted --viewer viser
 python scripts/eval_student_course_route.py \
   --checkpoint /path/to/student_1000.pt --map-mode clean --viewer viser
+python scripts/eval_student_course_route.py \
+  --checkpoint /path/to/student_1000.pt --map-mode corrupted-mid-leg-cap --viewer viser
 ```
 
 On macOS, replace `python` with `mjpython` and use `--viewer native` for a
@@ -78,8 +93,14 @@ and `--output`, as in the expert evaluator. Logged results go under
 `corrupted` uses the same 3 Hz, partially observed, noisy elevation mapping
 and noisy joint observations as student training. The map has no fixed startup
 delay. In Viser, magenta points show the current height map passed to the
-policy; the Student map panel reports its height range. Missing terrain near
+policy, while orange points lie within the 0.6 m LiDAR self-filter radius.
+Orange marks the radius, not necessarily cells filled from foot height. The
+Student map panel reports the map's height range. Missing terrain near
 the robot may still appear flat because the mapper falls back to the feet's
-estimated floor height. `clean` supplies the exact current scan in all five
-CNN map channels as a diagnostic upper bound. Both modes use the student's
+estimated floor height. `corrupted-mid-leg-cap` keeps that noise and history
+but caps surface heights at the midpoint between the pelvis and the average
+knee-joint height, measured from the current robot pose.
+It is an evaluation diagnostic; the policy was trained without this cap.
+`clean` supplies the exact current scan in all five CNN map channels as a
+diagnostic upper bound. All modes use the student's
 3,679-input observation layout and 29 joint actions.

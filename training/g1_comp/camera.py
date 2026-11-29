@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 import mujoco
 import numpy as np
+import torch
 
 from mjlab.sensor import CameraSensorCfg
 
@@ -42,23 +43,45 @@ def fpv_enabled() -> bool:
   return os.environ.get("G1_FPV", "0") == "1"
 
 
-def head_camera_cfg() -> CameraSensorCfg:
-  """The head camera, looking forward and `CAMERA_PITCH` degrees down."""
+def head_camera_quat(pitch_deg: float) -> tuple[float, float, float, float]:
+  """Camera mount orientation for a downward pitch in the torso frame."""
   # MuJoCo cameras look along their -z axis, with +x right and +y up.
-  pitch = math.radians(CAMERA_PITCH)
+  pitch = math.radians(pitch_deg)
   right, up = (0.0, -1.0, 0.0), (math.sin(pitch), 0.0, math.cos(pitch))
   back = (-math.cos(pitch), 0.0, math.sin(pitch))
   quat = np.zeros(4)
   mujoco.mju_mat2Quat(quat, np.array([right, up, back]).T.flatten())
+  return tuple(float(q) for q in quat)
+
+
+def set_head_camera_pitch(sim, sensor, pitch_deg: float) -> None:
+  """Turn the simulated camera mount without changing the robot or policy actions."""
+  quat = head_camera_quat(pitch_deg)
+  index = sensor.camera_idx
+  sim.mj_model.cam_quat[index] = quat
+  sim.model.cam_quat[:, index] = torch.tensor(
+    quat, dtype=sim.model.cam_quat.dtype, device=sim.device
+  )
+  sim.forward()
+  sim.sense()
+
+
+def head_camera_cfg(*, width: int | None = None, height: int | None = None,
+                    depth_only: bool = False) -> CameraSensorCfg:
+  """The head camera; a square aspect gives a centred crop of its 16:9 view."""
+  width = CAMERA_SIZE[0] if width is None else width
+  height = CAMERA_SIZE[1] if height is None else height
+  if width <= 0 or height <= 0:
+    raise ValueError("Camera dimensions must be positive")
   return CameraSensorCfg(
     name=CAMERA_NAME,
     parent_body="robot/torso_link",
     pos=CAMERA_POS,
-    quat=tuple(float(q) for q in quat),
+    quat=head_camera_quat(CAMERA_PITCH),
     fovy=CAMERA_FOVY,
-    width=CAMERA_SIZE[0],
-    height=CAMERA_SIZE[1],
-    data_types=("rgb", "depth"),
+    width=width,
+    height=height,
+    data_types=("depth",) if depth_only else ("rgb", "depth"),
   )
 
 

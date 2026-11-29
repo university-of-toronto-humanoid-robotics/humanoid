@@ -180,8 +180,9 @@ def _save_atomic(path: Path, state: dict):
 
 
 class Pool:
-  def __init__(self, feature, num_envs, device, seed, stage, teacher_checkpoint, levels=None):
-    cfg = student_env_cfg(feature, stage=stage, num_envs=num_envs, resume_levels=levels)
+  def __init__(self, feature, num_envs, device, seed, stage, teacher_checkpoint, levels=None,
+               env_cfg_factory=student_env_cfg, obs_dim=TemporalStudentActor.OBS_DIM):
+    cfg = env_cfg_factory(feature, stage=stage, num_envs=num_envs, resume_levels=levels)
     cfg.seed = seed
     self.feature = feature
     agent_cfg = load_rl_cfg(TASKS[feature])
@@ -189,7 +190,7 @@ class Pool:
                                  clip_actions=agent_cfg.clip_actions)
     try:
       self.obs = self.env.get_observations()
-      if self.obs["actor"].shape[-1] != 791 or self.obs["student"].shape[-1] != TemporalStudentActor.OBS_DIM:
+      if self.obs["actor"].shape[-1] != 791 or self.obs["student"].shape[-1] != obs_dim:
         raise ValueError(f"Unexpected teacher/student observation layout for {feature}")
       runner = load_runner_cls(TASKS[feature])(self.env, asdict(agent_cfg), device=device)
       runner.load(str(teacher_checkpoint), load_cfg={"actor": True}, strict=True,
@@ -214,6 +215,9 @@ class Pool:
 
 
 class StudentTrainer:
+  actor_cls = TemporalStudentActor
+  env_cfg_factory = staticmethod(student_env_cfg)
+
   def __init__(self, args, stage):
     validate_args(args, stage)
     self.args, self.stage = args, stage
@@ -231,7 +235,7 @@ class StudentTrainer:
     if self.saved:
       if self.saved.get("profile", "four") != args.profile:
         raise ValueError("Resume checkpoint uses a different expert profile")
-      if self.saved.get("observation_dim", 1600) != TemporalStudentActor.OBS_DIM:
+      if self.saved.get("observation_dim", 1600) != self.actor_cls.OBS_DIM:
         raise ValueError("Resume checkpoint uses the old student architecture; start a new run")
       if self.saved["stage"] != stage or self.saved["teacher_hashes"] != self.teacher_hashes:
         raise ValueError("Resume checkpoint stage or expert contents differ")
@@ -259,14 +263,15 @@ class StudentTrainer:
       for index, feature in enumerate(self.features):
         levels = self.saved["levels"][feature] if self.saved and stage == "dagger" else None
         self.pools[feature] = Pool(feature, args.num_envs // len(self.features), args.device,
-                                   args.seed + index, stage, self.source_paths[feature], levels)
+                                   args.seed + index, stage, self.source_paths[feature], levels,
+                                   self.env_cfg_factory, self.actor_cls.OBS_DIM)
     except Exception:
       self.close()
       raise
     obs = self.pools[self.features[0]].obs
-    self.student = TemporalStudentActor(obs, {"student": ["student"]}, "student").to(args.device)
+    self.student = self.actor_cls(obs, {"student": ["student"]}, "student").to(args.device)
     self.optimizer = torch.optim.Adam(self.student.parameters(), lr=args.learning_rate)
-    self.replay = StudentReplay(args.replay_capacity, self.features)
+    self.replay = StudentReplay(args.replay_capacity, self.features, self.actor_cls.OBS_DIM)
     self.start_update = 0
     if self.saved:
       self.student.load_state_dict(self.saved["student"])
@@ -276,14 +281,14 @@ class StudentTrainer:
       _restore_rng(self.saved["rng"])
     elif stage == "dagger" and args.init_mode == "student-weights":
       source = torch.load(args.student_checkpoint, map_location="cpu", weights_only=False)
-      if (source.get("observation_dim", 1600) != TemporalStudentActor.OBS_DIM or
+      if (source.get("observation_dim", 1600) != self.actor_cls.OBS_DIM or
           source.get("stage") not in ("bc", "dagger") or
           source.get("map_config", asdict(StudentMapCfg())) != asdict(StudentMapCfg())):
         raise ValueError("Student checkpoint has a different observation architecture")
       self.student.load_state_dict(source["student"])
     elif stage == "dagger" and args.init_mode != "scratch":
       source = torch.load(args.bc_checkpoint, map_location="cpu", weights_only=False)
-      if source.get("observation_dim", 1600) != TemporalStudentActor.OBS_DIM:
+      if source.get("observation_dim", 1600) != self.actor_cls.OBS_DIM:
         raise ValueError("BC checkpoint uses the old student architecture; train new BC weights")
       if (source.get("profile", "four") != args.profile or source["stage"] != "bc" or
           source["teacher_hashes"] != self.teacher_hashes):
@@ -357,7 +362,10 @@ class StudentTrainer:
           self.student.update_normalization(TensorDict({"student": student_input}, batch_size=[len(student_input)]))
           resets += done.sum()
           term = pool.env.unwrapped.termination_manager
-          completions += term.get_term("time_out" if feature == "flat" else "rpl_feature_complete").sum()
+          success_term = ("time_out" if feature == "flat" else
+                          "ramp_tracking_success" if feature == "ramps" else
+                          "rpl_feature_complete")
+          completions += term.get_term(success_term).sum()
           falls += term.get_term("fell_over").sum()
         observations = torch.cat(observed)
         actions = torch.cat(labeled)
@@ -407,7 +415,7 @@ class StudentTrainer:
     path = folder / f"student_{update}.pt"
     demo_path = folder / f"demos_{update}.pt"
     state = {"version": 2, "profile": self.args.profile, "stage": self.stage, "update": update,
-             "observation_dim": TemporalStudentActor.OBS_DIM,
+             "observation_dim": self.actor_cls.OBS_DIM,
              "init_mode": self.args.init_mode if self.stage == "dagger" else None,
              "num_envs": self.args.num_envs, "teacher_paths": self.source_paths,
              "teacher_hashes": self.teacher_hashes,

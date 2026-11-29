@@ -66,6 +66,22 @@ class RouteTests(unittest.TestCase):
     self.assertLess(command.vx, follower.target_vx)
     self.assertGreaterEqual(command.vx, 0.0)
 
+  def test_yaw_feedback_raises_command_when_turning_too_slowly(self) -> None:
+    follower = RouteFollower(self.route, self.outbound, self.returning)
+    start = np.array([11.0, 4.21])
+    for _ in range(10):
+      command = follower.update(start, 1.7, dt=0.1, measured_yaw_rate=0.0)
+    self.assertGreater(command.yaw_rate, follower.target_yaw_rate)
+    self.assertLessEqual(command.yaw_rate, 1.0)
+
+  def test_yaw_feedback_reduces_command_when_turning_too_fast(self) -> None:
+    follower = RouteFollower(self.route, self.outbound, self.returning)
+    start = np.array([11.0, 4.21])
+    for _ in range(10):
+      command = follower.update(start, 1.7, dt=0.1, measured_yaw_rate=1.0)
+    self.assertLess(command.yaw_rate, follower.target_yaw_rate)
+    self.assertGreaterEqual(command.yaw_rate, -1.0)
+
   def test_start_before_stairs_skips_earlier_goals(self) -> None:
     start = start_before_waypoint(self.route, self.course, self.outbound, "P8")
     target = next(p for p in self.route["waypoints"] if p["id"] == "P8")

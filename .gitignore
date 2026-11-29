@@ -18,3 +18,5 @@ training/logs/
 .venv-native/
 .venv-mjlab/
 .cache/
+
+/agent_docs/

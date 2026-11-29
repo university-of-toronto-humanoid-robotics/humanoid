@@ -31,7 +31,8 @@ The real G1 gives us three things and takes one:
   `/g1/head_camera/color/{image_raw,camera_info}`, with the frames `head_camera_link` and
   `head_camera_color_optical_frame`. `g1.launch.py` adds the compressed stream (`image_raw/compressed`) that the
   driver adds on the robot. It renders with `MUJOCO_GL` (`egl` in the Linux container); without a GPU or display,
-  the sim runs on without it.
+  the sim runs on without it. The [camera mount alignment note](../../docs/g1-camera-mount.md) records the current
+  47.6° torso-relative pitch and the preferred 65° setting from the training viewer.
 - **For testing only,** the sim also publishes `/clock`, `/ground_truth/odom` and `/ground_truth/height_scan`, and ends with a report: FAST-LIO's error against the true pose, and `/height_scan`'s against the true terrain.
 
 There is a second, simpler sim for perception alone:

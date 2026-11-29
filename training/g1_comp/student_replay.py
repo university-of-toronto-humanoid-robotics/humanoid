@@ -11,10 +11,11 @@ from .student_distill import FEATURES
 
 
 class Ring:
-  def __init__(self, capacity: int):
+  def __init__(self, capacity: int, obs_dim: int = TemporalStudentActor.OBS_DIM):
     if capacity < 1:
       raise ValueError("Replay capacity must be positive")
     self.capacity = capacity
+    self.obs_dim = obs_dim
     self.observations = None
     self.actions = None
     self.count = 0
@@ -24,14 +25,14 @@ class Ring:
     return self.count
 
   def add(self, observations: torch.Tensor, actions: torch.Tensor):
-    if observations.ndim != 2 or observations.shape[1] != TemporalStudentActor.OBS_DIM:
-      raise ValueError(f"Expected {TemporalStudentActor.OBS_DIM}-value student observations")
+    if observations.ndim != 2 or observations.shape[1] != self.obs_dim:
+      raise ValueError(f"Expected {self.obs_dim}-value student observations")
     if actions.shape != (len(observations), 29):
       raise ValueError("Expected matching 29-value teacher actions")
     if not len(observations):
       return
     if self.observations is None:
-      self.observations = torch.empty((self.capacity, TemporalStudentActor.OBS_DIM), dtype=torch.float16)
+      self.observations = torch.empty((self.capacity, self.obs_dim), dtype=torch.float16)
       self.actions = torch.empty((self.capacity, 29), dtype=torch.float16)
     observations = observations.detach()[-self.capacity:].to(device="cpu", dtype=torch.float16)
     actions = actions.detach()[-self.capacity:].to(device="cpu", dtype=torch.float16)
@@ -57,7 +58,7 @@ class Ring:
       raise ValueError("Replay capacity changed across resume")
     self.count, self.pointer = state["count"], state["pointer"]
     if self.count:
-      self.observations = torch.empty((self.capacity, TemporalStudentActor.OBS_DIM), dtype=torch.float16)
+      self.observations = torch.empty((self.capacity, self.obs_dim), dtype=torch.float16)
       self.actions = torch.empty((self.capacity, 29), dtype=torch.float16)
       self.observations[:self.count] = state["observations"]
       self.actions[:self.count] = state["actions"]
@@ -85,12 +86,13 @@ def _weighted_split_count(total: int, weights: list[float]) -> list[int]:
 
 
 class StudentReplay:
-  def __init__(self, per_terrain_capacity: int, features: tuple[str, ...] = FEATURES):
+  def __init__(self, per_terrain_capacity: int, features: tuple[str, ...] = FEATURES,
+               obs_dim: int = TemporalStudentActor.OBS_DIM):
     self.per_terrain_capacity = per_terrain_capacity
     self.features = features
-    self.bc = {feature: [Ring(max(1, per_terrain_capacity // (1 if feature == "flat" else 10)))
+    self.bc = {feature: [Ring(max(1, per_terrain_capacity // (1 if feature == "flat" else 10)), obs_dim)
                          for _ in range(1 if feature == "flat" else 10)] for feature in features}
-    self.dagger = {feature: Ring(per_terrain_capacity) for feature in features}
+    self.dagger = {feature: Ring(per_terrain_capacity, obs_dim) for feature in features}
 
   def add_bc(self, feature: str, obs: torch.Tensor, actions: torch.Tensor, levels: torch.Tensor):
     for level in range(len(self.bc[feature])):

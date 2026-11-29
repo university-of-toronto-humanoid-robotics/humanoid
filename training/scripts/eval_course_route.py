@@ -20,6 +20,7 @@ import mujoco
 import numpy as np
 import torch
 
+from evaluation.camera_footprint import ground_footprint_corners
 from evaluation.route import (
   COURSE_START_XY,
   ROUTE,
@@ -30,6 +31,7 @@ from evaluation.route import (
   load_route,
   start_before_waypoint,
 )
+from g1_comp.camera import fpv_enabled, head_camera_cfg
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
@@ -94,7 +96,9 @@ class RouteEvaluation:
     goals = self.follower._goals()
     self.next_goal = goals[self.follower.goal_index]["id"]
     self.measured_vx = 0.0
+    self.measured_yaw_rate = 0.0
     self.target_vx = 0.0
+    self.target_yaw_rate = 0.0
     self.command_vx = 0.0
     self.foot_hits: dict[str, list[dict]] = {"outbound": [], "return": []}
     self._seen: dict[str, set[str]] = {"outbound": set(), "return": set()}
@@ -105,7 +109,7 @@ class RouteEvaluation:
       self.writer = csv.writer(self._csv_file)
       self.writer.writerow(("time_s", "phase", "cad_x", "cad_y", "heading_rad", "progress",
                             "cross_track_m", "next_goal", "target_vx", "measured_vx",
-                            "cmd_vx", "cmd_vy", "cmd_yaw"))
+                            "cmd_vx", "cmd_vy", "cmd_yaw", "target_yaw_rate", "measured_yaw_rate"))
     self._write_command(0, 0, 0)
 
   def _check_foot_targets(self) -> None:
@@ -139,8 +143,11 @@ class RouteEvaluation:
       self._check_foot_targets()
     yaw = float(self.robot.data.heading_w[0].item())
     self.measured_vx = float(self.robot.data.root_link_lin_vel_b[0, 0].item())
-    command = self.follower.update(cad_xy, yaw, self.measured_vx, self.base.step_dt)
+    self.measured_yaw_rate = float(self.robot.data.root_link_ang_vel_b[0, 2].item())
+    command = self.follower.update(cad_xy, yaw, self.measured_vx, self.base.step_dt,
+                                   measured_yaw_rate=self.measured_yaw_rate)
     self.target_vx = self.follower.target_vx
+    self.target_yaw_rate = self.follower.target_yaw_rate
     self.command_vx = command.vx
     self.progress = command.progress
     self.next_goal = command.next_goal
@@ -164,7 +171,8 @@ class RouteEvaluation:
                             round(yaw, 4), round(command.progress, 5), round(error, 4),
                             command.next_goal, round(self.target_vx, 4), round(self.measured_vx, 4),
                             round(command.vx, 4), round(command.vy, 4),
-                            round(command.yaw_rate, 4)))
+                            round(command.yaw_rate, 4), round(self.target_yaw_rate, 4),
+                            round(self.measured_yaw_rate, 4)))
     if bool(dones[0].item()):
       self.finish("fall" if bool(self.base.reset_terminated[0].item()) else "env_timeout")
     else:
@@ -178,6 +186,7 @@ class RouteEvaluation:
       return
     self.status = status
     self.target_vx = 0.0
+    self.target_yaw_rate = 0.0
     self.command_vx = 0.0
     self._write_command(0, 0, 0)
     if not self.record_metrics:
@@ -220,6 +229,8 @@ class RouteViewer(ViserPlayViewer):
     super().setup()
     ev = self.evaluator
     origin = ev.origin_xy
+    self._footprint_camera = self.env.unwrapped.scene.sensors.get("head_camera")
+    self._footprint = None
     for name, path, color in (("outbound", ev.outbound, (0, 220, 255)),
                               ("return", ev.returning, (255, 110, 0))):
       xy = path.xy[::10]
@@ -252,7 +263,64 @@ class RouteViewer(ViserPlayViewer):
       )
     with self._server.gui.add_folder("Mobility route"):
       self._route_info = self._server.gui.add_html("Starting route evaluation...")
+      if self._footprint_camera is not None:
+        self._footprint = self._server.scene.add_line_segments(
+          "/fixed_bodies/mobility_route/camera_ground_footprint",
+          np.zeros((32, 2, 3), dtype=np.float32),
+          colors=(40, 255, 80), thickness=0.025, visible=False,
+        )
+        self._footprint_toggle = self._server.gui.add_checkbox(
+          "Camera ground footprint", initial_value=True,
+        )
     self._refresh_info()
+
+  def _update_camera_footprint(self) -> None:
+    if self._footprint is None:
+      return
+    if not self._footprint_toggle.value:
+      self._footprint.visible = False
+      return
+    sim = self.env.unwrapped.sim
+    camera = self._footprint_camera
+    index = camera.camera_idx
+    pos = sim.data.cam_xpos[0, index].cpu().numpy()
+    rot = sim.data.cam_xmat[0, index].cpu().numpy().reshape(3, 3)
+    ev = self.evaluator
+    try:
+      ground_z = float(ev.course.heights_at(ev.cad_xy()))
+    except ValueError:
+      self._footprint.visible = False
+      return
+    corners = ground_footprint_corners(
+      pos, rot, float(sim.mj_model.cam_fovy[index]),
+      camera.cfg.width / camera.cfg.height, ground_z,
+    )
+    if corners is None:
+      self._footprint.visible = False
+      return
+
+    # Sample each edge so the outline follows ramps and stair treads. Where a
+    # projected point falls on a wall or outside the map, keep the ground plane.
+    t = (np.arange(8) / 8)[:, None]
+    boundary_xy = np.concatenate([
+      (1 - t) * corners[i, :2] + t * corners[(i + 1) % 4, :2]
+      for i in range(4)
+    ])
+    cad_xy = boundary_xy - ev.origin_xy + COURSE_START_XY
+    course = ev.course
+    i = np.rint((cad_xy[:, 0] - course.x0) / course.res).astype(int)
+    j = np.rint((cad_xy[:, 1] - course.y0) / course.res).astype(int)
+    inside = (i >= 0) & (i < course.heights.shape[0]) & (j >= 0) & (j < course.heights.shape[1])
+    i = np.clip(i, 0, course.heights.shape[0] - 1)
+    j = np.clip(j, 0, course.heights.shape[1] - 1)
+    z = np.where(inside & (course.clearance[i, j] > 0), course.heights[i, j], ground_z) + 0.06
+    points = np.column_stack((boundary_xy, z)).astype(np.float32)
+    self._footprint.points = np.stack((points, np.roll(points, -1, axis=0)), axis=1)
+    self._footprint.visible = True
+
+  def sync_env_to_viewer(self) -> None:
+    super().sync_env_to_viewer()
+    self._update_camera_footprint()
 
   def _refresh_info(self) -> None:
     ev = self.evaluator
@@ -398,6 +466,8 @@ def main() -> None:
   parser.add_argument("--start-lead-m", type=float, default=0.5,
                       help="Distance before the chosen waypoint; 0 starts at it (default: 0.5)")
   parser.add_argument("--viewer", choices=("viser", "native", "none"), default="viser")
+  parser.add_argument("--head-camera", action="store_true",
+                      help="Show the head camera RGB/depth feed and ground footprint in Viser")
   parser.add_argument("--max-seconds", type=float, default=300.0)
   parser.add_argument("--output", type=Path)
   parser.add_argument("--no-log", action="store_true", help="Visualize without recording metrics or writing files")
@@ -415,6 +485,10 @@ def main() -> None:
   print(f"Route: {outbound.length:.2f} m out, {returning.length:.2f} m back; "
         f"smoothed corners: {', '.join(smoothed) or 'none'}")
   cfg = load_env_cfg(TASK, play=True)
+  if args.head_camera or fpv_enabled():
+    if not any(sensor.name == "head_camera" for sensor in cfg.scene.sensors or ()):
+      cfg.scene.sensors = (cfg.scene.sensors or ()) + (head_camera_cfg(),)
+    print("Head camera enabled: open Controls > Camera Feeds in Viser.")
   if start is not None:
     configure_course_spawn(cfg, course, start)
     print(f"Starting {args.start_lead_m:.2f} m before {args.start_waypoint} at "
