@@ -71,12 +71,13 @@ def load_route(path):
         return make_route(yaml.safe_load(f), path.stem)
 
 
-def obstacles_near(route, heights, x0, y0, res, start=None, radius=0.3, too_tall=0.25, step=0.02):
+def obstacles_near(route, heights, x0, y0, res, start=None, radius=0.3, too_tall=0.45, step=0.02):
     """Places along the route that pass within radius (m) of something too_tall (m) above the floor under them.
 
     The navigator doesn't steer around anything: it walks the straight lines between waypoints. So a route has to
-    clear the course by itself, and this checks it against the course's height grid. Stairs (20 cm risers), the
-    step-over beams and the door sill are lower than too_tall, so routes may cross them. Returns [(x, y, height)].
+    clear the course by itself, and this checks it against the course's height grid. Routes may cross the stairs
+    (two 20 cm risers fit within radius: 0.41 m), the step-over beams and the door sill. The course's obstacles
+    (walls, door leaf, boards, counter, partition) are all 0.76 m or taller. Returns [(x, y, height)].
     """
     points = ([np.asarray(start, dtype=float)] if start is not None else []) + [w.xy for w in route.waypoints]
     r = int(np.ceil(radius / res))

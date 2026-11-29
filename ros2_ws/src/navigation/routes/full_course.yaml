@@ -1,0 +1,15 @@
+# The whole course, start area to landing (sim/competition/README.md for the layout). Starts at the spawn of
+# sim/scenarios/course_full.yaml (11.6, 4.2, facing -x). Every point keeps 0.3 m from anything tall: the
+# navigation tests check this against the course map.
+speed: 0.4
+waypoints:
+  - {x: 11.0, y: 5.05}                            # in line with the door, north of the open door leaf
+  - {x: 9.5, y: 4.15}                             # through the door, parallel to the leaf (tight: 0.6 m free)
+  - {x: 8.9, y: 3.8}
+  - {x: 8.1, y: 3.8}                              # past the board at x = 8.5 on its open (south) side
+  - {x: 6.5, y: 4.75}                             # across the ramps to the board at x = 6.1's open (north) side
+  - {x: 5.5, y: 4.75}
+  - {x: 4.9, y: 4.3}                              # through the gap by the partition at x = 4.9
+  - {x: 4.45, y: 4.3}
+  - {x: 4.0, y: 4.95, yaw: 180, tolerance: 0.05}  # square up in front of the stairs (channel y 4.55-5.35)
+  - {x: 1.9, y: 4.95, yaw: 180}                   # straight up the five steps, stop on the landing
