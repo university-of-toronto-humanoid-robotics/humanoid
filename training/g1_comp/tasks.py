@@ -293,7 +293,8 @@ def _use_world(cfg: ManagerBasedRlEnvCfg, world: TerrainGeneratorCfg, play: bool
       cfg.viewer.distance = 3.0
   assert cfg.scene.terrain is not None
   cfg.scene.terrain.terrain_generator = world
-  if any(isinstance(t, (worlds.LaneTerrainCfg, worlds.RplLaneTerrainCfg, worlds.MazeTerrainCfg))
+  if any(isinstance(t, (worlds.LaneTerrainCfg, worlds.RplLaneTerrainCfg,
+                        worlds.RplRampFieldTerrainCfg, worlds.MazeTerrainCfg))
          for t in world.sub_terrains.values()):
     if not any(sensor.name == "wall_contact" for sensor in (cfg.scene.sensors or ())):
       cfg.scene.sensors = (cfg.scene.sensors or ()) + (ContactSensorCfg(
