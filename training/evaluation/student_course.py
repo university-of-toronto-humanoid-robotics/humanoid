@@ -77,6 +77,8 @@ def add_student_observations(cfg, map_mode: str = "corrupted", *,
   return cfg
 
 
-def student_course_env_cfg(map_mode: str = "corrupted"):
+def student_course_env_cfg(map_mode: str = "corrupted",
+                           map_cfg: StudentMapCfg | None = None):
   """Preserve the competition course and route, adding student observations."""
-  return add_student_observations(g1_course_heightmap_env_cfg(play=True), map_mode)
+  return add_student_observations(g1_course_heightmap_env_cfg(play=True), map_mode,
+                                  map_cfg=map_cfg)

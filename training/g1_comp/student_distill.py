@@ -15,7 +15,9 @@ from .rpl import rpl_env_cfg, rpl_maze_env_cfg
 from .student_mapping.observation import StudentHeightMap, StudentMapCfg, student_probe_cfg
 
 FEATURES = ("ascend", "descend", "ramps", "obstacles")
+FEATURES_FIVE = (*FEATURES, "flat")
 FEATURES_V2 = (*FEATURES, "maze", "flat")
+PROFILES = {"four": FEATURES, "five": FEATURES_FIVE, "six": FEATURES_V2}
 TASKS = {
   "ascend": "RPL-Ascend-Stairs",
   "descend": "RPL-Descend-Stairs",

@@ -32,6 +32,7 @@ from evaluation.route import (
   start_before_waypoint,
 )
 from g1_comp.camera import fpv_enabled, head_camera_cfg
+from g1_comp.student_depth import SENSOR_NAME
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
@@ -229,7 +230,10 @@ class RouteViewer(ViserPlayViewer):
     super().setup()
     ev = self.evaluator
     origin = ev.origin_xy
-    self._footprint_camera = self.env.unwrapped.scene.sensors.get("head_camera")
+    sensors = self.env.unwrapped.scene.sensors
+    # The depth student looks through its policy camera. The optional head
+    # camera is a separate RGB view and should not steal the ground outline.
+    self._footprint_camera = sensors.get(SENSOR_NAME) or sensors.get("head_camera")
     self._footprint = None
     for name, path, color in (("outbound", ev.outbound, (0, 220, 255)),
                               ("return", ev.returning, (255, 110, 0))):

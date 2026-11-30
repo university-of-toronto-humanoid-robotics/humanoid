@@ -16,7 +16,7 @@ Two Colab notebooks serve different policy families:
 ### Depth-augmented student experiment
 
 [`notebooks/train_student_depth.ipynb`](notebooks/train_student_depth.ipynb)
-replicates the six-expert BC/DAgger Colab workflow with depth-specific scripts,
+replicates the BC/DAgger Colab workflow for five experts (ascend, descend, ramps, obstacles, and flat) with depth-specific scripts,
 checkpoint selectors, and smaller defaults. The underlying
 `scripts/train_student_depth_bc.py` and `scripts/train_student_depth_dagger.py`
 run a separate BC/DAgger student that keeps the existing five 33×21 map frames
@@ -62,7 +62,9 @@ is much larger. They save under `logs/student_depth_distill/<stage>/` unless
 `--run-dir` is set. Start with few environments: rendering depth for every
 parallel robot increases GPU work and memory. The listed ramp teacher predates
 the current walled 2D ramp field and should be replaced after retraining.
-There is no student course evaluator for this new actor yet.
+Evaluate one on the competition route with
+`scripts/eval_student_course_route.py`. The script selects this actor when the
+checkpoint reports 7,775 observations and attaches the same 64×64 depth camera.
 
 ### RPL terrain experts
 

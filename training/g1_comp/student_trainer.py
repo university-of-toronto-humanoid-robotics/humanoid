@@ -22,7 +22,7 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_rl_cfg, load_runner_cls
 
 from .student_actor import TemporalStudentActor
-from .student_distill import FEATURES, FEATURES_V2, TASKS, student_env_cfg
+from .student_distill import FEATURES_V2, PROFILES, TASKS, student_env_cfg
 from .student_mapping.observation import StudentMapCfg
 from .student_replay import StudentReplay, _weighted_split_count
 
@@ -71,7 +71,7 @@ def dagger_label_schedule(rollout_steps: int, num_envs: int, replay_capacity: in
 
 
 def add_common_args(parser: argparse.ArgumentParser):
-  parser.add_argument("--profile", choices=("four", "six"), default="four")
+  parser.add_argument("--profile", choices=tuple(PROFILES), default="four")
   for feature in FEATURES_V2:
     parser.add_argument(f"--teacher-{feature}", type=Path)
   parser.add_argument("--num-envs", type=int, default=1024, help="Total across the selected experts")
@@ -94,7 +94,7 @@ def add_common_args(parser: argparse.ArgumentParser):
 
 
 def validate_args(args, stage):
-  features = FEATURES if args.profile == "four" else FEATURES_V2
+  features = PROFILES[args.profile]
   count = len(features)
   if args.num_envs < (count * 10 if stage == "bc" else count) or args.num_envs % count:
     raise ValueError(f"BC needs at least {count * 10} envs; both stages need a multiple of {count}")
@@ -221,7 +221,7 @@ class StudentTrainer:
   def __init__(self, args, stage):
     validate_args(args, stage)
     self.args, self.stage = args, stage
-    self.features = FEATURES if args.profile == "four" else FEATURES_V2
+    self.features = PROFILES[args.profile]
     self.device = args.device
     random.seed(args.seed)
     np.random.seed(args.seed)

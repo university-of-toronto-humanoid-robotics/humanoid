@@ -2,7 +2,12 @@
 
 From training/:
   python scripts/eval_student_course_route.py --checkpoint path/to/student_1000.pt --map-mode corrupted
+  python scripts/eval_student_course_route.py --checkpoint models/RPL/student/depth/student_2000.pt --map-mode corrupted
   mjpython scripts/eval_student_course_route.py --checkpoint path/to/student_1000.pt --map-mode clean --viewer native
+
+A checkpoint whose observation size is 7,775 is the depth student. That run
+attaches the same 64x64 torso depth camera used in training and shows it in
+Viser under Camera Feeds. The green ground footprint follows that camera.
 """
 
 from __future__ import annotations
@@ -19,6 +24,9 @@ from evaluation.student_course import student_course_env_cfg
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
 from g1_comp.camera import head_camera_cfg
 from g1_comp.student_actor import TemporalStudentActor
+from g1_comp.student_depth import DEPTH_PITCH_DEG, attach_student_depth
+from g1_comp.student_depth_actor import DepthStudentActor
+from g1_comp.student_mapping.observation import StudentMapCfg
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_rl_cfg
@@ -34,9 +42,11 @@ class StudentRouteViewer(StudentMapOverlay, RouteViewer):
 
   def setup(self) -> None:
     super().setup()
-    # A paused viewer does not submit scene updates. Sync the robot mesh to the
-    # environment's reset pose so it aligns with the route and height-map dots.
+    # A paused viewer does not submit scene updates. Render the reset pose,
+    # including the depth camera, so it aligns with the route and height-map dots.
     sim = self.env.unwrapped.sim
+    sim.forward()
+    sim.sense()
     self._scene.update(sim.data)
     self._camera_overlays.update(sim.data, self._scene.env_idx, self._scene._scene_offset)
     self._server.flush()
@@ -66,6 +76,17 @@ def main() -> None:
     parser.error(f"Student checkpoint not found: {args.checkpoint}")
   if args.max_seconds <= 0:
     parser.error("--max-seconds must be positive")
+  saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+  if saved.get("stage") not in ("bc", "dagger") or "student" not in saved:
+    raise ValueError("Expected a BC or DAgger student_*.pt checkpoint")
+  obs_dim = saved.get("observation_dim", TemporalStudentActor.OBS_DIM)
+  if obs_dim == DepthStudentActor.OBS_DIM:
+    actor_cls = DepthStudentActor
+  elif obs_dim == TemporalStudentActor.OBS_DIM:
+    actor_cls = TemporalStudentActor
+  else:
+    raise ValueError(f"Unsupported student observation size: {obs_dim}")
+  map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else None
 
   route = load_route(args.route)
   course = CourseMap.load()
@@ -74,8 +95,13 @@ def main() -> None:
            if args.start_waypoint else None)
   print(f"Student map: {args.map_mode}; route: {outbound.length:.2f} m out, "
         f"{returning.length:.2f} m back; smoothed corners: {', '.join(smoothed) or 'none'}")
+  if actor_cls is DepthStudentActor:
+    print(f"Depth student: {DEPTH_PITCH_DEG:.0f}° torso camera, 64x64 depth, "
+          f"{obs_dim} observations. Open Controls > Camera Feeds in Viser.")
   torch.manual_seed(args.seed)
-  cfg = student_course_env_cfg(args.map_mode)
+  cfg = student_course_env_cfg(args.map_mode, map_cfg)
+  if actor_cls is DepthStudentActor:
+    cfg = attach_student_depth(cfg)
   if args.head_camera:
     cfg.scene.sensors = (cfg.scene.sensors or ()) + (head_camera_cfg(),)
   if start is not None:
@@ -93,10 +119,7 @@ def main() -> None:
                            clip_actions=agent_cfg.clip_actions)
   try:
     obs = env.get_observations()
-    policy = TemporalStudentActor(obs, {"student": ["student"]}, "student").to("cpu")
-    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    if saved.get("stage") not in ("bc", "dagger") or "student" not in saved:
-      raise ValueError("Expected a BC or DAgger student_*.pt checkpoint")
+    policy = actor_cls(obs, {"student": ["student"]}, "student").to("cpu")
     policy.load_state_dict(saved["student"], strict=True)
     policy.eval()
     output = (args.output or TRAINING / "logs" / "student_route_eval" /

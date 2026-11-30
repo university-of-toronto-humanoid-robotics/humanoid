@@ -102,5 +102,14 @@ but caps surface heights at the midpoint between the pelvis and the average
 knee-joint height, measured from the current robot pose.
 It is an evaluation diagnostic; the policy was trained without this cap.
 `clean` supplies the exact current scan in all five CNN map channels as a
-diagnostic upper bound. All modes use the student's
-3,679-input observation layout and 29 joint actions.
+diagnostic upper bound. Map-only students use the 3,679-input observation
+layout and 29 joint actions.
+
+A depth checkpoint such as `models/RPL/student/depth/student_2000.pt` is
+detected from its 7,775-value observation. The evaluator then adds the
+training camera: a 64×64 depth image on the torso, pitched 65° down, with the
+same clipping, pixel noise, dropout, and 0–1 step delay used in distillation.
+Viser shows that image under **Controls → Camera Feeds**, and the green ground
+footprint follows this camera. The checkpoint's saved map settings are used
+for `corrupted` and `corrupted-mid-leg-cap`. `--head-camera` still adds the
+separate RGB head camera and does not replace the policy depth input.

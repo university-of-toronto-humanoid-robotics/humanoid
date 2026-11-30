@@ -63,6 +63,11 @@ def student_depth_env_cfg(feature: str, *, stage: str, num_envs: int,
                           resume_levels: list[int] | None = None):
   cfg = student_env_cfg(feature, stage=stage, num_envs=num_envs,
                         resume_levels=resume_levels)
+  return attach_student_depth(cfg)
+
+
+def attach_student_depth(cfg):
+  """Give an existing student environment the same camera inputs as training."""
   camera = replace(head_camera_cfg(width=DEPTH_SIZE, height=DEPTH_SIZE, depth_only=True),
                    name=SENSOR_NAME, quat=head_camera_quat(DEPTH_PITCH_DEG))
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (camera,)

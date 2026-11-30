@@ -18,6 +18,8 @@ from g1_comp.camera import CAMERA_PITCH, head_camera_cfg, set_head_camera_pitch
 from g1_comp.env_cfgs import g1_flat_heightmap_env_cfg
 from g1_comp.rpl import rpl_env_cfg, rpl_maze_env_cfg
 from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
+from g1_comp.student_depth import DEPTH_PITCH_DEG, SENSOR_NAME, attach_student_depth
+from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
 from g1_comp.student_distill import FEATURES_V2, TASKS
 from mjlab.envs import ManagerBasedRlEnv
@@ -32,7 +34,8 @@ class StudentMapViserViewer(StudentMapOverlay, ViserPlayViewer):
 
   def setup(self) -> None:
     super().setup()
-    self._head_camera = self.env.unwrapped.scene.sensors.get("head_camera")
+    sensors = self.env.unwrapped.scene.sensors
+    self._head_camera = sensors.get(SENSOR_NAME) or sensors.get("head_camera")
     self._camera_footprint = None
     if self._head_camera is not None:
       self._camera_footprint = self._server.scene.add_line_segments(
@@ -47,7 +50,10 @@ class StudentMapViserViewer(StudentMapOverlay, ViserPlayViewer):
         )
         pitch = self._server.gui.add_slider(
           "Camera pitch (degrees down)", min=0.0, max=85.0, step=1.0,
-          initial_value=float(np.clip(CAMERA_PITCH, 0, 85)),
+          initial_value=float(np.clip(
+            DEPTH_PITCH_DEG if self._head_camera.cfg.name == SENSOR_NAME else CAMERA_PITCH,
+            0, 85,
+          )),
         )
 
         @pitch.on_update
@@ -138,6 +144,10 @@ def main() -> None:
     actor_cls = TemporalStudentActor
     map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else StudentMapCfg()
     history_length = 5
+  elif obs_dim == DepthStudentActor.OBS_DIM:
+    actor_cls = DepthStudentActor
+    map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else StudentMapCfg()
+    history_length = 5
   else:
     raise ValueError(f"Unsupported student observation size: {obs_dim}")
   if args.observation_delay_s is not None:
@@ -151,9 +161,11 @@ def main() -> None:
                  rpl_env_cfg(args.feature, play=True))
   cfg = add_student_observations(terrain_cfg, args.map_mode,
                                  history_length=history_length, map_cfg=map_cfg)
+  if actor_cls is DepthStudentActor:
+    cfg = attach_student_depth(cfg)
   if args.stand_still:
     cfg.commands["twist"].rel_standing_envs = 1.0
-  if args.head_camera:
+  if args.head_camera and actor_cls is not DepthStudentActor:
     # Keep the original vertical field of view. A 1:1 aspect is the centred
     # square crop of the 16:9 view, rendered directly as one depth channel.
     cfg.scene.sensors = (cfg.scene.sensors or ()) + (
@@ -180,7 +192,7 @@ def main() -> None:
           f"{args.map_mode} map (delay {map_cfg.observation_delay_s:g}s), "
           f"checkpoint {args.checkpoint}"
           f"{' with zero velocity command' if args.stand_still else ''}"
-          f"{' and 64x64 depth camera' if args.head_camera else ''}", flush=True)
+          f"{' and 64x64 depth camera' if args.head_camera or actor_cls is DepthStudentActor else ''}", flush=True)
     if args.viewer == "viser":
       viewer = StudentMapViserViewer(env, StudentMapPolicy(policy))
       if args.map_mode == "clean":
