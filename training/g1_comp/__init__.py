@@ -35,6 +35,7 @@ from .env_cfgs import (
   g1_rough_heightmap_env_cfg,
   g1_rough_heightmap_ppo_runner_cfg,
 )
+from .recovery import register_recovery_task
 from .tasks import (TASKS, open_heightmap_env_cfg, open_heightmap_ppo_runner_cfg,
                     open_maze_heightmap_env_cfg, open_maze_heightmap_ppo_runner_cfg, runner_cfg)
 
@@ -120,3 +121,6 @@ for _task_id, _make in TASKS.items():
     rl_cfg=runner_cfg(_task_id),
     runner_cls=VelocityOnPolicyRunner,
   )
+
+
+register_recovery_task()
