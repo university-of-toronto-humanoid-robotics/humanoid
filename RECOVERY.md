@@ -49,11 +49,11 @@ The evaluator counts exactly the first attempt per world. It prints success rate
 
 ## Google Colab
 
-1. Open a fresh Colab notebook, choose **Runtime → Change runtime type → GPU**, and run the following cell. For a private clone, use the authenticated clone cell from [the team's Colab notebook](training/colab/train_g1.ipynb) and set its branch to `experiment/g1-recovery-policy`. The clone must include the recovery changes.
+1. Open a fresh Colab notebook, choose **Runtime → Change runtime type → GPU**, and run the following cell. For a private clone, use the authenticated clone cell from [the team's Colab notebook](training/colab/train_g1.ipynb) and set its branch to `experiment/zupaash/g1-recovery-policy`. The clone must include the recovery changes.
 
    ```python
    !nvidia-smi
-   !git clone --branch experiment/g1-recovery-policy --recurse-submodules https://github.com/university-of-toronto-humanoid-robotics/humanoid.git /content/humanoid
+   !git clone --branch experiment/zupaash/g1-recovery-policy --recurse-submodules https://github.com/university-of-toronto-humanoid-robotics/humanoid.git /content/humanoid
    %cd /content/humanoid/training
    %pip install mjlab==1.2.0 mujoco-warp==3.5.0 mujoco==3.5.0 warp-lang==1.12.0 rsl-rl-lib==5.0.1 wandb
    !python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
