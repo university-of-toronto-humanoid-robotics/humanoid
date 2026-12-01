@@ -60,3 +60,7 @@ RUN apt-get update && apt-get install -y ros-jazzy-image-transport-plugins && rm
 
 # The robot's head camera (D435i): Intel's ROS driver and librealsense, from the ROS apt repository.
 RUN apt-get update && apt-get install -y ros-jazzy-realsense2-camera && rm -rf /var/lib/apt/lists/*
+
+# Foxglove's bridge (g1.launch.py foxglove:=true): the Foxglove app on any laptop (Mac and Windows included) shows the
+# robot's topics over a websocket, without ROS on the laptop.
+RUN apt-get update && apt-get install -y ros-jazzy-foxglove-bridge && rm -rf /var/lib/apt/lists/*
