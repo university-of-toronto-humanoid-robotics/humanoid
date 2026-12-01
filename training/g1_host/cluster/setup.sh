@@ -1,6 +1,6 @@
 #!/bin/bash
-# One-time setup on Killarney (or any Alliance cluster). Run on a LOGIN node, from
-# the repo, which must be under $SCRATCH (Killarney can't run jobs from $HOME):
+# One-time setup on Nibi (or any Alliance cluster). Run on a login node (or inside a
+# short salloc session if login-node limits trigger), from the repo (recommended under $SCRATCH):
 #
 #   cd $SCRATCH/humanoid && bash training/g1_host/cluster/setup.sh
 #
@@ -18,14 +18,13 @@ TORCH_INDEX_URL="${TORCH_INDEX_URL:-}"
 # ------------------------------------------------------------------------------------
 
 if [ -z "$SCRATCH" ]; then
-  echo "\$SCRATCH is not set: run this on the cluster's login node."
+  echo "\$SCRATCH is not set: run this on the cluster."
   exit 1
 fi
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 case "$REPO_DIR" in
   "$(cd "$HOME" && pwd -P)"/*)
-    echo "The repo is in \$HOME ($REPO_DIR). Killarney can't run jobs from there: clone it into \$SCRATCH."
-    exit 1;;
+    echo "Note: the repo is in \$HOME ($REPO_DIR). That works on Nibi (keep venv/runs in \$SCRATCH for the 50 GB \$HOME quota), but not on Killarney.";;
 esac
 if [ ! -d "$REPO_DIR/training/unitree_rl_mjlab/src" ]; then
   echo "Unitree's code is missing. In $REPO_DIR run: git submodule update --init"
@@ -52,4 +51,4 @@ import g1_host  # noqa: F401  (registers the tasks)
 from mjlab.tasks.registry import list_tasks
 print("HoST tasks:", [t for t in list_tasks() if t.startswith("HoST")])
 PY
-echo "SETUP OK (venv: $VENV_DIR). Next: sbatch --account=aip-<PI> training/g1_host/cluster/smoke.sbatch"
+echo "SETUP OK (venv: $VENV_DIR). Next: sbatch --account=def-<PI> training/g1_host/cluster/smoke.sbatch"

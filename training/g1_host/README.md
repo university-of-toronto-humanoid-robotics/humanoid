@@ -217,4 +217,4 @@ hip/knee Kp to 200/275 on the real G1 to close a torque gap.
 | `runner.py` | what train/play use: reward groups, logging, checkpoints, ONNX export |
 | `scripts/` | train, play, eval (+ gallery, videos), check, check_ppo, bench |
 | `colab/` | the Colab notebook: install, START, CONTINUE, test |
-| `cluster/` | Killarney / Slurm: setup, smoke test, training array, collect |
+| `cluster/` | Nibi / Slurm: setup, smoke test, training array, collect |

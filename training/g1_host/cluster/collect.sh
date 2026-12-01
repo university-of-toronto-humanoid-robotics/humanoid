@@ -4,7 +4,7 @@
 #
 #   bash training/g1_host/cluster/collect.sh            # -> $SCRATCH/host_results_<date>.tar.gz
 #
-# $SCRATCH is purged of files not used for 60 days: send or copy the tarball soon.
+# Nibi /scratch has a 1 TB soft quota (60-day grace period): copy or move results to /project soon.
 set -euo pipefail
 RUN_DIR="${RUN_DIR:-$SCRATCH/humanoid_runs}"
 OUT="$SCRATCH/host_results_$(date +%Y-%m-%d_%H%M).tar.gz"
@@ -23,4 +23,4 @@ done
 tar -czf "$OUT" -T "$LIST"
 rm -f "$LIST"
 echo "Wrote $OUT ($(du -h "$OUT" | cut -f1)). To copy it to your computer:"
-echo "  scp ${USER:-<you>}@killarney.alliancecan.ca:$OUT ."
+echo "  scp ${USER:-<you>}@nibi.alliancecan.ca:$OUT ."

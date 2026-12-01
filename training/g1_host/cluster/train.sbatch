@@ -2,7 +2,7 @@
 # Train the G1 stand-up policies with a job array, one H100 per policy. From the
 # repo in $SCRATCH:
 #
-#   sbatch --account=aip-<PI> training/g1_host/cluster/train.sbatch
+#   sbatch --account=def-<PI> training/g1_host/cluster/train.sbatch
 #
 # Default: 3 policies, one after the other (--array=0-2%1: never more than 1 H100):
 #   HoST-Ground        on its back on flat ground: checks our port against the paper
@@ -15,7 +15,7 @@
 # continues each unfinished policy from its last checkpoint and skips finished ones.
 # When a policy is done it is evaluated; the numbers go to $RUN_DIR/logs/eval/.
 #SBATCH --job-name=host
-#SBATCH --gres=gpu:h100:1
+#SBATCH --gpus=h100:1
 #SBATCH --cpus-per-task=6
 #SBATCH --mem=64G
 #SBATCH --time=1-00:00:00
@@ -26,7 +26,7 @@ set -euo pipefail
 # --- What to train (or set these in front of sbatch) ---------------------------------
 TASKS="${TASKS:-HoST-Ground HoST-Supine-Mixed HoST-Prone-Mixed}"
 NUM_ENVS="${NUM_ENVS:-4096}"        # robots per GPU (the paper's number)
-RUN_TAG="${RUN_TAG:-killarney}"     # name of the runs; a new name starts them over
+RUN_TAG="${RUN_TAG:-nibi}"          # name of the runs; a new name starts them over
 ITERATIONS="${ITERATIONS:-}"        # total iterations; empty = each policy's own (12000-20000)
 # -------------------------------------------------------------------------------------
 
