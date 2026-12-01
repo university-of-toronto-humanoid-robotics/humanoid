@@ -95,6 +95,43 @@ On a PC with two GPUs, pick the one for the sim with
 To practise like the competition, drive with only the camera window, RViz
 (fixed frame `odom`) and the status line, never the MuJoCo window.
 
+## [NEW] Operator console
+
+One window instead of terminals 2 and 3: everything the operator knows during a
+trial, as the rules require ("all situational awareness through the system
+interface"). With the controller plugged in, after terminal 1:
+
+```bash
+ros2 launch teleop console.launch.py                      # practice
+ros2 launch teleop console.launch.py competition:=true    # a trial: sim-only controls hidden
+```
+
+It starts the controller's driver and `gamepad_teleop` too (`controller:=false`
+to leave them out). It opens full-screen:
+
+| Where | What |
+|---|---|
+| Top bar | The **declared autonomy level** (teleop / supervised / full), which the rules ask us to declare; the **trial timer**; lights for the robot link, camera, controller, localizer, navigator and walking |
+| Centre | The head camera, its age, and **banners**: ROBOT LINK LOST, FALLEN, MOTORS LIMP, CAMERA STALE, NAVIGATOR LOST, and mismatches between the declared level and what's driving |
+| Right | Robot state and policy (switching buttons light up once `walk_controller` has them: [policy-manager.md](../../../docs/decisions/policy-manager.md)); the navigator's state, **Start route** and **Stop**; the sim reset (practice only); the **event log** |
+| Bottom | Command vs actual speed, tilt, and the controller's LOCKED / DRIVING |
+
+- **Driving stays in `gamepad_teleop`**, not in the window, so it never depends
+  on the window having focus. The console's buttons only ask the robot.
+- **A frozen image never looks live:** the image's age is always shown, and past
+  0.5 s a red CAMERA STALE banner covers it. When the robot link is lost, the
+  robot's states turn orange and read "last: ...", since they may no longer be true.
+- **Event log:** every warning, state change, autonomy declaration and button
+  press, with the time, in the window and in `ros2_ws/log/operator/console_<date>.log`.
+- **Declaring FULL** asks for confirmation: any operator input breaks full
+  autonomy, and the console warns if it sees some.
+- It publishes `/operator/heartbeat` (5 Hz) for the robot side to watch, and owns
+  `/g1/autonomy_mode` (`gamepad_teleop` and `keyboard_teleop` take
+  `declare_autonomy:=false` when it runs).
+
+How the operator, the laptop and the robot connect, and what happens when the
+link fails: [docs/decisions/operator-station.md](../../../docs/decisions/operator-station.md).
+
 ## [NEW] Tests
 
 Each is a scenario in `sim/scenarios/` for terminal 1's `scenario:=`. All three
@@ -347,6 +384,8 @@ by 100–300 ms over Wi-Fi.
 | `teleop/keyboard_teleop.py` | the keyboard program: keys, `/cmd_vel`, status line, reset |
 | `teleop/gamepad_teleop.py` | the PS4 controller program: sticks and buttons to `/cmd_vel`, same status line |
 | `teleop/robot_status.py` | robot side: `/g1/tilt` and `/g1/velocity` from `/lowstate` and FAST-LIO |
+| **[NEW]** `teleop/operator_console.py`, `teleop/console_state.py` | the operator console: the window, and its logic (lights, banners, autonomy, timer, event log) |
+| **[NEW]** `launch/console.launch.py` | the console with the controller's driver and `gamepad_teleop` |
 | `launch/operator.launch.py` | the camera window |
 | `test/` | unit tests: `python3 -m pytest test`, in this folder |
 | `sim/scenarios/*_teleop*.yaml` (outside this package) | the scenarios for driving |
