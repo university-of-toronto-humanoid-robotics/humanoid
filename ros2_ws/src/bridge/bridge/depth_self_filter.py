@@ -12,16 +12,24 @@ Out: /depth_self_filtered                PointCloud2 x, y, z, still in the camer
                                          noise model is in the sensor frame), without the robot and without
                                          points farther than max_range
 If a link's transform is missing, the cloud is dropped rather than mapped with the robot in it.
+
+It never waits for TF. A cloud often arrives a few ms before the joint states of the same moment; waiting for them
+used to block the node, and because the TF listener shares the node, TF then piled up unprocessed, the next cloud
+was further ahead still, and the node locked up about 1.3 s behind, dropping every cloud. Now a cloud ahead of TF is
+filtered with the newest limb poses if they are at most MAX_TF_AGE older than it (the capsules' radii allow for a few
+cm of limb motion). TF is handled by its own node on its own thread, so the filtering can't hold it up, and only the
+newest cloud waits to be filtered: an old one is no use to the map.
 """
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from rclpy.duration import Duration
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2, PointField
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, ExtrapolationException, TransformException, TransformListener
+
+MAX_TF_AGE = 0.05   # s: how much older than the cloud the limb poses may be
 
 # (link, link, radius m): the parts of the robot the head camera can see. A capsule with the same link twice is a
 # ball. Radii are the limb's half-width plus a few cm for TF lag while it swings.
@@ -71,15 +79,24 @@ class DepthSelfFilter(Node):
         super().__init__('depth_self_filter')
         self.max_range = self.declare_parameter('max_range', 3.5).value   # m: farther, the D435i's noise grows
         self.tf = Buffer()
-        # Its own thread, so a lookup can wait for the limbs' poses at the cloud's time.
-        self.tf_listener = TransformListener(self.tf, self, spin_thread=True)
+        # TF on a node and thread of its own (node None): filtering a cloud can't hold it up. That node's clock is
+        # never used: lookups ask for a cloud's own stamp or the newest, and never wait.
+        self.tf_listener = TransformListener(self.tf, None, spin_thread=True)
         self.pub = self.create_publisher(PointCloud2, '/depth_self_filtered', 10)
-        self.create_subscription(PointCloud2, '/g1/head_camera/depth/color/points', self.on_cloud,
-                                 qos_profile_sensor_data)
+        newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(PointCloud2, '/g1/head_camera/depth/color/points', self.on_cloud, newest)
 
     def origin(self, frame, link, stamp):
-        # The limbs where they were when the cloud was taken: a swinging foot moves several cm in a TF update.
-        t = self.tf.lookup_transform(frame, link, Time.from_msg(stamp), Duration(seconds=0.1)).transform.translation
+        """The link where it was when the cloud was taken (a swinging foot moves several cm in a TF update), or, if
+        TF hasn't got there yet, where it was last, if that is at most MAX_TF_AGE earlier. Never waits."""
+        try:
+            tf = self.tf.lookup_transform(frame, link, stamp)
+        except ExtrapolationException:
+            tf = self.tf.lookup_transform(frame, link, Time())
+            behind = (stamp - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
+            if behind > MAX_TF_AGE:
+                raise TransformException(f'{link} is {behind:.2f} s behind the cloud')
+        t = tf.transform.translation
         return np.array([t.x, t.y, t.z])
 
     def on_cloud(self, msg):
@@ -87,8 +104,9 @@ class DepthSelfFilter(Node):
         points = points[np.isfinite(points).all(axis=1)]
         points = points[np.sum(points.astype(np.float64) ** 2, axis=1) <= self.max_range ** 2]
         try:
-            frame, stamp = msg.header.frame_id, msg.header.stamp
-            segments = [(self.origin(frame, a, stamp), self.origin(frame, b, stamp), r) for a, b, r in CAPSULES]
+            frame, stamp = msg.header.frame_id, Time.from_msg(msg.header.stamp)
+            at = {link: self.origin(frame, link, stamp) for link in {l for a, b, _ in CAPSULES for l in (a, b)}}
+            segments = [(at[a], at[b], r) for a, b, r in CAPSULES]
         except TransformException as error:
             self.get_logger().warn(f'Dropping the depth cloud: no robot pose to filter it with ({error})',
                                    throttle_duration_sec=5.0)

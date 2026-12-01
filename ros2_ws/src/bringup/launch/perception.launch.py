@@ -18,6 +18,7 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time')
     rviz = LaunchConfiguration('rviz')
     lidar_upside_down = LaunchConfiguration('lidar_upside_down')
+    depth_in_map = LaunchConfiguration('depth_in_map')
 
     """
         gravity_align node first aligns odom with gravity by reading the livox accelerometer at startup, then 
@@ -88,7 +89,10 @@ def generate_launch_description():
         output='screen',
         parameters=[
             os.path.join(fast_lio_dir, 'config', 'mid360.yaml'),
-            {'use_sim_time': use_sim_time},
+            # mid360.yaml saves every scan: it keeps them all in memory (about 190 MB a minute) and writes one big
+            # .pcd at shutdown. Nothing of ours reads it, and on the Jetson the memory is shared with the GPU.
+            # RViz is unaffected: it shows the live topics (/cloud_registered, /Laser_map, /path).
+            {'use_sim_time': use_sim_time, 'pcd_save.pcd_save_en': False},
         ],
     )
 
@@ -117,17 +121,28 @@ def generate_launch_description():
     )
 
     # Elevation mapping node
-    elevation_mapping = Node(
-        package='elevation_mapping_cupy',
-        executable='elevation_mapping_node.py',
-        name='elevation_mapping_node',
-        output='screen',
-        parameters=[
-            os.path.join(cupy_dir, 'config', 'core', 'core_param.yaml'),
-            os.path.join(bringup_dir, 'config', 'g1_elevation_mapping.yaml'),
-            {'use_sim_time': use_sim_time},
-        ],
-    )
+    # The head camera's cloud goes into the map only with depth_in_map:=true. With it, the walking policy fell far
+    # more often in the sim (9 of 10 stairs runs, mostly on flat ground, against 3 of 9 without), most likely from
+    # leftovers of the robot's own legs in the cloud; until that is found, the map is the LiDAR's alone. Without it
+    # the map listens on an unused topic instead; the camera and depth_self_filter still run, for RViz.
+    def elevation_mapping_node(condition, remappings):
+        return Node(
+            package='elevation_mapping_cupy',
+            executable='elevation_mapping_node.py',
+            name='elevation_mapping_node',
+            output='screen',
+            parameters=[
+                os.path.join(cupy_dir, 'config', 'core', 'core_param.yaml'),
+                os.path.join(bringup_dir, 'config', 'g1_elevation_mapping.yaml'),
+                {'use_sim_time': use_sim_time},
+            ],
+            remappings=remappings,
+            condition=condition,
+        )
+
+    elevation_mapping_with_depth = elevation_mapping_node(IfCondition(depth_in_map), [])
+    elevation_mapping_lidar_only = elevation_mapping_node(
+        UnlessCondition(depth_in_map), [('/depth_self_filtered', '/depth_self_filtered/not_mapped')])
 
     # The elevation map as the height-map policy's 693-point terrain scan, on /height_scan. Needs the pelvis and
     # foot frames above. walk_controller reads it (see g1.launch.py).
@@ -152,6 +167,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
         DeclareLaunchArgument('lidar_upside_down', default_value='true',
                               description='true on the G1 (flipped Mid-360); false for upright-LiDAR bags'),
+        DeclareLaunchArgument('depth_in_map', default_value='false',
+                              description='true: the head camera\'s depth cloud goes into the elevation map too'),
         odom_to_camera_init_g1,
         odom_to_camera_init_upright,
         robot_state_publisher,
@@ -161,7 +178,8 @@ def generate_launch_description():
         self_filter_none,
         depth_self_filter,
         fast_lio,
-        elevation_mapping,
+        elevation_mapping_with_depth,
+        elevation_mapping_lidar_only,
         height_scan,
         rviz_node,
     ])

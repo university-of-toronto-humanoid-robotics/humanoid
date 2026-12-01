@@ -1,215 +1,186 @@
-"""Turns a route and the robot's pose into a velocity command (vx, vy, wz), the way walk_controller takes /cmd_vel.
+"""Turns a route and the robot's pose and speed into a velocity command (vx, vy, wz), the way walk_controller takes
+/cmd_vel. A port of Kartik's mjlab route follower (training/evaluation/route.py on kartik/rpl), the one that walked
+the walking policy through the whole course in mjlab, with an integral term added to its speed loop.
 
-Two ways of moving:
-  following  between waypoints. Pure pursuit: aim at a point LOOKAHEAD metres further along the route, turn toward
-             it, and walk toward it: forward for the part ahead, sideways for the part off to the side. If it is
-             behind the robot, turn on the spot first. The route is the straight lines from the
-             start through each waypoint. A walk-through waypoint is passed without stopping: the aim point moves on
-             to the next line before the robot gets there, so it cuts the corner smoothly.
-  aligning   within APPROACH of a stop. The robot steps straight to the spot (sideways too: a humanoid can),
-             then turns on the spot to the stop's heading. Once inside the tolerance for SETTLE seconds the stop is
-             reached; it waits there for the stop's wait time, then goes on. If it can't get inside within ALIGN_TIMEOUT,
-             twice the tolerance will do, so one fussy stop can't stall the whole run.
+How it steers: it keeps track of how far along the path the robot is, aims at a point LOOKAHEAD further on, and turns
+toward it (TURN_GAIN per rad of heading error). It walks toward the aim point: forward for the part ahead, sideways
+for the part off to the side. If the aim point is more than FACING off the robot's heading, it stops and turns on the
+spot first. Near the next goal it slows down a little, but it walks past goals without stopping.
+
+How it holds its speed: the policy doesn't do exactly what it is asked. At the foot of the stairs it may march in
+place while asked for 0.3 m/s, and it drifts in yaw. So the follower compares what it asked for with what the robot
+actually does (measured speed and turn rate, smoothed over FILTER_S), and adds SPEED_KP (TURN_KP) times the
+shortfall to the command; one going too fast is asked for less.
+The speed loop is a PI controller: it also adds SPEED_KI times the shortfall summed over time. With the P part alone
+a stalled robot is asked for a fixed 1.8 times the speed, which in our sim is often not enough to get it up the first
+step; the I part keeps raising the command for as long as the robot stays behind, up to the zone's max_speed (in
+about 3 s from a full stall at 0.3 m/s). Two guards against windup: the sum stops growing once the
+command is at the cap, and it drains over DRAIN_S once the robot keeps up, so it doesn't charge on after breaking
+free.
+Safety: a time step counts for at most MAX_DT (a pause in updates, such as a lost pose, can't wind the I term up),
+reset_feedback() starts the loop over (the navigator calls it when the pose is lost), max_speed caps every forward
+command whatever the zone or the loop asks for, and speed_feedback=False turns the loop off: the command is then just
+the target.
+
+States: following (the way out), returning (walking back, for routes with return: true), arrived.
 
 No ROS in here, so it can be tested on its own.
 """
 import numpy as np
 
-LOOKAHEAD = 0.5      # m ahead along the route that pure pursuit aims at
-PASSED = 0.3         # m from a walk-through waypoint that counts as passing it
-APPROACH = 0.4       # m from a stop at which the robot stops walking and lines up
-TURN_GAIN = 1.5      # rad/s of turn per rad of heading error
-MAX_TURN = 0.5       # rad/s: the policies were trained up to this
-FACING = np.pi / 2   # rad: with the aim point further round than this (behind), the robot turns on the spot first
-MAX_SIDE = 0.3       # m/s of sidestep while following
-SLOW_GAIN = 0.8      # m/s of speed per m from the next stop, so it slows down coming in
-MIN_SPEED = 0.15     # m/s: walking policies barely move below about this
-ALIGN_GAIN = 1.0     # m/s per m of position error while lining up
-ALIGN_SPEED = 0.2    # m/s, the most while lining up
-# The policies treat a command under about 0.1 (|vx| + |vy| + |wz|) as "stand still" (standing_threshold in
-# training/g1_comp), so while still outside the tolerance the robot is asked for at least these.
-ALIGN_MIN = 0.15     # m/s
-TURN_MIN = 0.2       # rad/s
-SETTLE = 0.5         # s inside the tolerance before a stop counts as reached
-STUCK_TIME = 3.0     # s without PROGRESS after which lining up asks for more speed
-PROGRESS = 0.02      # m (or 0.07 rad of heading) that counts as getting closer
-MAX_BOOST = 3.0      # the most the lining-up commands are scaled up by. Overshooting the spot scales back down.
-MAX_ALIGN_SPEED = 0.45  # m/s, even boosted: the flat policy barely steps forward below about 0.3
-ALIGN_TIMEOUT = 20.0  # s lining up after which twice the tolerance is good enough
-MAX_ACCEL = np.array([0.5, 0.5, 1.0])   # m/s^2, m/s^2, rad/s^2: how fast the command may change
+from navigation.route import LOOKAHEAD, MAX_SPEED, build_path
+
+TURN_GAIN = 2.0      # rad/s of turn per rad of heading error
+MAX_TURN = 0.5       # rad/s: walk_controller cuts turns to this anyway (the policies' COMMAND_RANGE); Kartik's: 1.0
+FACING = 0.65        # rad: with the aim point further round than this, the robot turns on the spot first
+MAX_SIDE = 0.3       # m/s of sidestep
+SLOW_NEAR = 0.40     # m from the next goal inside which the robot slows down ...
+SLOWEST = 0.4        # ... to at most this share of the speed
+SPEED_KP = 0.8       # extra m/s of command per m/s the robot walks slower than asked
+SPEED_KI = 0.3       # extra m/s of command per m of distance it has fallen behind (the shortfall summed over time)
+DRAIN_S = 0.3        # s: once the robot keeps up, the summed shortfall drains away this fast
+KEEPING_UP = 0.05    # m/s: a robot this close to the speed asked for keeps up (the smoothed speed only creeps up)
+TURN_KP = 0.8        # the same for the turn rate
+FILTER_S = 0.30      # s: the measured speed and turn rate are smoothed this much (the gait sways)
+MAX_DT = 0.2         # s: the most a single update counts for
 
 
 def wrap(angle):
     return float((angle + np.pi) % (2 * np.pi) - np.pi)
 
 
+class Smoothed:
+    """A measurement smoothed over FILTER_S, starting at a given value."""
+
+    def __init__(self, start):
+        self.value = start
+
+    def update(self, measured, dt):
+        self.value += (1.0 - np.exp(-dt / FILTER_S)) * (measured - self.value)
+
+
 class Follower:
 
-    def __init__(self, route, start_xy):
-        self.route = route
-        self.index = 0                                   # the waypoint being walked to
-        self.segment_start = np.asarray(start_xy, dtype=float)
+    def __init__(self, route, start_xy, max_speed=None, speed_feedback=True):
+        """max_speed (m/s): a ceiling on every forward command, below the zones' own; None for none."""
+        self.max_speed = max_speed
+        self.speed_feedback = speed_feedback
+        self.route = route.with_start(start_xy)
+        out = build_path(self.route)
+        self.paths = {'following': out, 'returning': out.reversed(self.route.waypoints)}
         self.state = 'following'
-        self.settled_since = self.wait_until = self.align_since = None
-        self.loose = False   # whether the last stop was only reached within twice its tolerance (ALIGN_TIMEOUT)
-        self.last_command, self.last_t = np.zeros(3), None
-
-    @property
-    def target(self):
-        return self.route.waypoints[self.index]
+        self.goal_index = 0
+        self.progress_s = 0.0
+        self.last_t = None
+        self.speed = self.turn = None   # the smoothed measurements, while they are being used
+        self.behind = 0.0               # m: the speed shortfall summed over time (the I term's state)
+        self.target_vx = self.target_wz = 0.0   # what the route asks for, before the speed feedback
 
     @property
     def done(self):
         return self.state == 'arrived'
 
     @property
+    def path(self):
+        return self.paths.get(self.state, self.paths['following'])
+
+    def goals(self):
+        """The goals of the current leg in order: on the way out, the goals then the end; on the way back, the goals
+        in reverse, then the start."""
+        points = self.route.waypoints
+        if self.state == 'following':
+            return [p for p in points[1:] if p.kind in ('goal', 'end')]
+        return [p for p in reversed(points[:-1]) if p.kind in ('goal', 'start')]
+
+    @property
+    def next_goal(self):
+        goals = self.goals() if not self.done else []
+        return goals[self.goal_index] if self.goal_index < len(goals) else None
+
+    @property
     def progress(self):
-        return f'waypoint {min(self.index + 1, len(self.route.waypoints))} of {len(self.route.waypoints)}'
+        goal = self.next_goal
+        return f'next {goal.id}' if goal else 'done'
 
-    def update(self, t, xy, yaw):
-        """The command at time t (s), for the pelvis at xy (m, course frame) facing yaw (rad)."""
+    def update(self, t, xy, yaw, measured_vx=None, measured_wz=None):
+        """The command at time t (s), for the pelvis at xy (m, course frame) facing yaw (rad), walking forward at
+        measured_vx (m/s, its own frame) and turning at measured_wz (rad/s). Without the measurements there is no
+        speed feedback."""
         xy = np.asarray(xy, dtype=float)
-        if self.state == 'arrived':
-            command = np.zeros(3)
-        elif self.state == 'waiting':
-            command = np.zeros(3)
-            if t >= self.wait_until:
-                self.advance(xy)
-        else:
-            command = self.follow(xy, yaw) if self.state == 'following' else self.align(t, xy, yaw)
-        return self.limit(t, command)
-
-    def advance(self, xy):
-        """On to the next waypoint, or arrived after the last."""
-        self.segment_start = self.target.xy
-        if self.index + 1 == len(self.route.waypoints):
-            self.state = 'arrived'
-            return
-        self.index += 1
-        self.state = 'following'
-
-    def follow(self, xy, yaw):
-        # Pass walk-through waypoints that are close, or already behind the robot along the line.
-        while not self.target.stop:
-            a, b = self.segment_start, self.target.xy
-            along = np.dot(xy - a, b - a) / max(np.linalg.norm(b - a), 1e-6)
-            if np.linalg.norm(b - xy) > PASSED and along < np.linalg.norm(b - a):
-                break
-            self.advance(xy)
-        to_stop = self.distance_to_next_stop(xy)
-        if self.target.stop and np.linalg.norm(self.target.xy - xy) < APPROACH:
-            self.state, self.align_since = 'aligning', None
+        dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), MAX_DT)
+        self.last_t = t
+        if self.done:
             return np.zeros(3)
 
-        aim = self.aim_point(xy)
-        error = wrap(np.arctan2(*(aim - xy)[::-1]) - yaw)
-        turn = float(np.clip(TURN_GAIN * error, -MAX_TURN, MAX_TURN))
+        # Goals reached (walked past within the radius); after the last one, back or done.
+        while self.next_goal is not None and np.linalg.norm(xy - self.next_goal.xy) <= self.route.goal_radius:
+            self.goal_index += 1
+        if self.next_goal is None:
+            if self.state == 'following' and self.route.returns:
+                self.state, self.goal_index, self.progress_s = 'returning', 0, 0.0
+                self.speed = self.turn = None
+                self.behind = 0.0
+            else:
+                self.state = 'arrived'
+                self.target_vx = self.target_wz = 0.0
+                return np.zeros(3)
+
+        # Aim LOOKAHEAD further along the path, but not past the next goal.
+        goal, path, zone = self.next_goal, self.path, self.route.zone(xy)
+        self.progress_s, _ = path.nearest(xy, self.progress_s)
+        lookahead = zone.lookahead if zone else LOOKAHEAD
+        aim = path.point_at(min(self.progress_s + lookahead, path.at.get(goal.id, path.length)))
+        error = wrap(np.arctan2(aim[1] - xy[1], aim[0] - xy[0]) - yaw)
+
+        speed = zone.speed if zone else self.route.speed
+        speed *= float(np.clip(np.linalg.norm(goal.xy - xy) / SLOW_NEAR, SLOWEST, 1.0))
         if abs(error) > FACING:
-            return np.array([0.0, 0.0, turn])
-        # Walk toward the aim point, sidestepping for the part of it that is off to the side while turning to face it.
-        speed = min(self.route.speed, max(MIN_SPEED, SLOW_GAIN * to_stop))
-        return np.array([speed * np.cos(error), float(np.clip(speed * np.sin(error), -MAX_SIDE, MAX_SIDE)), turn])
+            vx = vy = 0.0
+        else:
+            vx = float(np.clip(speed * np.cos(error), 0.0, 1.0))
+            vy = float(np.clip(speed * np.sin(error), -MAX_SIDE, MAX_SIDE))
+        wz = float(np.clip(TURN_GAIN * error, -MAX_TURN, MAX_TURN))
+        self.target_vx, self.target_wz = vx, wz
 
-    def aim_point(self, xy):
-        """The point LOOKAHEAD further along the route than the robot, running on past walk-through waypoints."""
-        a, i = self.segment_start, self.index
-        left = LOOKAHEAD
-        b = self.route.waypoints[i].xy
-        length = np.linalg.norm(b - a)
-        along = np.clip(np.dot(xy - a, b - a) / max(length, 1e-6), 0.0, length)
-        left += along
-        while True:
-            if left <= length or self.route.waypoints[i].stop or i + 1 == len(self.route.waypoints):
-                return a + (b - a) * min(left / max(length, 1e-6), 1.0)
-            left -= length
-            a, i = b, i + 1
-            b = self.route.waypoints[i].xy
-            length = np.linalg.norm(b - a)
+        if not self.speed_feedback:
+            measured_vx = measured_wz = None
+        # Speed feedback: ask for more the further the robot falls behind what it was asked for.
+        if vx > 0 and measured_vx is not None:
+            if self.speed is None:
+                self.speed = Smoothed(vx)   # start at the target: no jump at the start
+            else:
+                self.speed.update(measured_vx, dt)
+            shortfall = vx - self.speed.value
+            if shortfall > KEEPING_UP:
+                self.behind += shortfall * dt
+            else:
+                self.behind *= np.exp(-dt / DRAIN_S)
+            cap = self.cap(zone)
+            command = vx + SPEED_KP * shortfall + SPEED_KI * self.behind
+            if command > cap:   # at the cap: hold the sum where it just reaches it
+                self.behind = max(0.0, (cap - vx - SPEED_KP * shortfall) / SPEED_KI)
+            vx = float(np.clip(command, 0.0, cap))
+        else:
+            self.speed, self.behind = None, 0.0
+        vx = min(vx, self.cap(zone))
+        if measured_wz is not None:
+            if self.turn is None:
+                self.turn = Smoothed(wz)
+            else:
+                self.turn.update(measured_wz, dt)
+            shortfall = wz - self.turn.value
+            wz = float(np.clip(wz + TURN_KP * shortfall, -MAX_TURN, MAX_TURN))
+        else:
+            self.turn = None
+        return np.array([vx, vy, wz])
 
-    def distance_to_next_stop(self, xy):
-        """m along the route to the next stop."""
-        distance, here = 0.0, xy
-        for w in self.route.waypoints[self.index:]:
-            distance += np.linalg.norm(w.xy - here)
-            here = w.xy
-            if w.stop:
-                break
-        return distance
+    def cap(self, zone):
+        """The most the forward command may be: the zone's max_speed (or MAX_SPEED), and at most max_speed."""
+        cap = zone.max_speed if zone else MAX_SPEED
+        return cap if self.max_speed is None else min(cap, self.max_speed)
 
-    def align(self, t, xy, yaw):
-        """Lines up on a stop: first steps to the spot without turning, then turns on the spot to the heading.
-
-        One thing at a time: the policies handle a plain sidestep or a plain turn far better than a slow mix of
-        all three. Each part has some hysteresis, so it doesn't flick on and off at the edge of the tolerance. If
-        the robot makes no progress for STUCK_TIME (a command too gentle for the policy), it asks for more, and
-        eases off again if it overshoots.
-        """
-        stop = self.target
-        error = stop.xy - xy
-        distance = float(np.linalg.norm(error))
-        if distance > 2 * APPROACH:          # pushed away: walk back
-            self.state = 'following'
-            return np.zeros(3)
-        yaw_error = 0.0 if stop.yaw is None else wrap(stop.yaw - yaw)
-        if self.align_since is None:
-            self.start_aligning(t)
-        loose = 2.0 if t - self.align_since > ALIGN_TIMEOUT else 1.0
-        tolerance, yaw_tolerance = loose * stop.tolerance, loose * stop.yaw_tolerance
-
-        if distance > tolerance:
-            self.positioning = True
-        elif distance < 0.6 * tolerance:
-            self.positioning = False
-        if abs(yaw_error) > yaw_tolerance:
-            self.turning = True
-        elif abs(yaw_error) < 0.5 * yaw_tolerance:
-            self.turning = False
-
-        if not self.positioning and not self.turning:
-            self.loose = loose > 1.0
-            if self.settled_since is None:
-                self.settled_since = t
-            if t - self.settled_since >= SETTLE:
-                self.state, self.wait_until, self.align_since = 'waiting', t + stop.wait, None
-            return np.zeros(3)
-        self.settled_since = None
-
-        # Overshot (the error changed sign): ease off.
-        if self.last_error is not None:
-            overshot = (np.dot(error, self.last_error[0]) < 0 if self.positioning
-                        else yaw_error * self.last_error[1] < 0)
-            if overshot:
-                self.boost = max(1.0, self.boost * 0.7)
-        self.last_error = (error, yaw_error)
-
-        # Progress is distance while stepping, and heading (at 0.3 m per rad) while turning.
-        measure = distance if self.positioning else 0.3 * abs(yaw_error)
-        if measure < self.best - PROGRESS:
-            self.best, self.best_t = measure, t
-        elif t - self.best_t > STUCK_TIME:
-            self.boost = min(self.boost * 1.4, MAX_BOOST)
-            self.best, self.best_t = measure, t
-
-        if self.positioning:
-            # The error in the robot's own frame: forward and to its left.
-            c, s = np.cos(yaw), np.sin(yaw)
-            body = np.array([c * error[0] + s * error[1], -s * error[0] + c * error[1]])
-            speed = min(float(np.clip(ALIGN_GAIN * distance, ALIGN_MIN, ALIGN_SPEED)) * self.boost, MAX_ALIGN_SPEED)
-            velocity = body / max(distance, 1e-6) * speed
-            return np.array([velocity[0], velocity[1], 0.0])
-        rate = min(float(np.clip(TURN_GAIN * abs(yaw_error), TURN_MIN, MAX_TURN)) * self.boost, MAX_TURN)
-        return np.array([0.0, 0.0, float(np.sign(yaw_error)) * rate])
-
-    def start_aligning(self, t):
-        self.align_since, self.settled_since = t, None
-        self.positioning = self.turning = False
-        self.boost, self.best, self.best_t = 1.0, np.inf, t
-        self.last_error = None
-
-    def limit(self, t, command):
-        """Keeps the command from jumping: the policy walks more steadily on smooth commands."""
-        if self.last_t is not None:
-            step = MAX_ACCEL * max(t - self.last_t, 0.0)
-            command = np.clip(command, self.last_command - step, self.last_command + step)
-        self.last_command, self.last_t = command, t
-        return command
+    def reset_feedback(self):
+        """Start the speed loop over, from the plain target: after a pause, such as a lost pose."""
+        self.speed = self.turn = None
+        self.behind = 0.0
+        self.last_t = None

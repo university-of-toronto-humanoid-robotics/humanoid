@@ -87,6 +87,7 @@ def setup(context):
     if route and not route.endswith('.yaml'):
         route = in_repo(f'ros2_ws/src/navigation/routes/{route}.yaml')
     course_nodes = []   # the localizer and the navigator
+    foxglove = foxglove_nodes(arg, time)
     if localize == 'true':
         if not initial:
             raise RuntimeError('localize:=true needs initial_pose:="x, y, yaw_deg" (where the pelvis starts)')
@@ -100,7 +101,8 @@ def setup(context):
             package='navigation',
             executable='navigator',
             output='screen',
-            parameters=[time, {'route_file': route}],
+            parameters=[time, {'route_file': route, 'max_speed': float(arg('max_speed')),
+                               'speed_feedback': arg('speed_feedback').lower() == 'true'}],
         )]
     elif route:
         raise RuntimeError('route:= needs the localizer: turn it on with localize:=true and initial_pose:=')
@@ -151,7 +153,7 @@ def setup(context):
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('bringup'), 'launch', 'perception.launch.py')),
             launch_arguments={'use_sim_time': str(sim).lower(), 'rviz': arg('rviz'),
-                              'lidar_upside_down': 'true'}.items(),
+                              'lidar_upside_down': 'true', 'depth_in_map': arg('depth_in_map')}.items(),
         ),
         Node(
             package='policy',
@@ -165,7 +167,15 @@ def setup(context):
         # One driver at a time: teleop (/cmd_vel/teleop) or the navigator (/cmd_vel/nav) to /cmd_vel. The operator
         # wins: touching a stick stops the navigator.
         Node(package='navigation', executable='cmd_vel_mux', parameters=[time]),
-    ] + course_nodes
+    ] + course_nodes + foxglove
+
+
+def foxglove_nodes(arg, time):
+    """foxglove:=true: Foxglove's bridge, so the Foxglove app (Mac, Windows, Linux, or a browser) can show the topics
+    over a plain websocket (ws://<this machine>:8765), with no ROS on the viewing laptop."""
+    if arg('foxglove').lower() != 'true':
+        return []
+    return [Node(package='foxglove_bridge', executable='foxglove_bridge', parameters=[time, {'port': 8765}])]
 
 
 def generate_launch_description():
@@ -185,12 +195,22 @@ def generate_launch_description():
                               description='Sim only: s the motion script waits once the controller is walking'),
         DeclareLaunchArgument('viewer', default_value='true', description='Sim only: open the MuJoCo viewer'),
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
+        DeclareLaunchArgument('foxglove', default_value='false',
+                              description='true: run foxglove_bridge (port 8765), to watch from the Foxglove app'),
+        DeclareLaunchArgument('depth_in_map', default_value='false',
+                              description='true: the head camera\'s depth cloud goes into the elevation map too '
+                                          '(off: the policy fell far more often with it in the sim)'),
         DeclareLaunchArgument('localize', default_value='',
                               description='true or false: run the localizer. Default: sim on course scenes; robot '
                                           'when initial_pose is given'),
         DeclareLaunchArgument('route', default_value='',
                               description='A route for the navigator: a name from ros2_ws/src/navigation/routes, or '
                                           'a path. Sim: defaults to the scenario\'s'),
+        DeclareLaunchArgument('max_speed', default_value='0.5',
+                              description='The most the navigator ever asks for, m/s'),
+        DeclareLaunchArgument('speed_feedback', default_value='true',
+                              description='true: the navigator asks for more when the robot walks slower than asked '
+                                          '(gets it up the stairs). false: just the route\'s speed (first robot tests)'),
         DeclareLaunchArgument('initial_pose', default_value='',
                               description='"x, y, yaw_deg": where the pelvis starts on the course, roughly. '
                                           'Sim: defaults to the scenario\'s spawn'),

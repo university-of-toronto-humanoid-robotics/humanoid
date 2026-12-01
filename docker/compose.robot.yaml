@@ -1,0 +1,31 @@
+name: humanoid-robot
+# On the G1's Jetson. See Dockerfile.robot for building, and docs/robot_test_day.md for the whole procedure.
+#   docker compose -f compose.robot.yaml build      # once (CUPY=cupy-cuda11x on JetPack 5, see Dockerfile.robot)
+#   docker compose -f compose.robot.yaml up -d      # start the container
+#   docker compose -f compose.robot.yaml exec robot bash    # a shell in it (one per tmux window)
+services:
+  robot:
+    build:
+      context: .
+      dockerfile: Dockerfile.robot
+      args:
+        CUPY: ${CUPY:-cupy-cuda12x}
+    image: humanoid-robot
+    runtime: nvidia            # the Jetson's GPU and CUDA, for the elevation map
+    network_mode: host         # on the robot's network: /lowstate, /lowcmd, the LiDAR, and the laptop
+    ipc: host
+    privileged: true           # USB (the RealSense) and raw network access for the LiDAR driver
+    volumes:
+      - ..:/workspaces/humanoid
+      - /dev:/dev
+      - ./cyclonedds_robot.xml:/cyclonedds.xml:ro
+    environment:
+      ROS_DOMAIN_ID: "0"                       # the G1's
+      RMW_IMPLEMENTATION: rmw_cyclonedds_cpp   # the G1's
+      CYCLONEDDS_URI: file:///cyclonedds.xml   # DDS on the robot's wired network only
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    working_dir: /workspaces/humanoid
+    stdin_open: true
+    tty: true
+    restart: "no"              # never restart by itself: a controller that comes back on its own is dangerous

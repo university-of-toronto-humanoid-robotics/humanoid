@@ -275,14 +275,12 @@ class G1WalkSim(Node):
         self.motion.state = msg.data
 
     def report_route_end(self):
-        """How far the true pelvis ended from the route's last stop."""
+        """How far the true pelvis ended from where the route finishes."""
         from navigation.route import load_route
-        stop = load_route(in_repo(f'ros2_ws/src/navigation/routes/{self.motion.route}.yaml')).waypoints[-1]
-        pos, yaw = self.pelvis_pose()
-        message = f'Route end vs the true pelvis: {np.hypot(*(pos[:2] - stop.xy)) * 100:.1f} cm off'
-        if stop.yaw is not None:
-            message += f', heading {np.degrees(abs((yaw - stop.yaw + np.pi) % (2 * np.pi) - np.pi)):.1f} deg off'
-        self.get_logger().info(message + f' (tolerance {stop.tolerance * 100:.0f} cm)')
+        route = load_route(in_repo(f'ros2_ws/src/navigation/routes/{self.motion.route}.yaml'))
+        pos, _ = self.pelvis_pose()
+        self.get_logger().info(f'Route end vs the true pelvis: {np.hypot(*(pos[:2] - route.end.xy)) * 100:.1f} cm off '
+                               f'(goal radius {route.goal_radius * 100:.0f} cm)')
 
     @property
     def moving(self):

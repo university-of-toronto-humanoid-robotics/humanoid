@@ -1,0 +1,8 @@
+# Up the stairs only, for testing: from the flat section 0.6 m before the stairs (the spawn of
+# sim/scenarios/course_stairs.yaml) straight up the middle to the landing. The same stairs zone as full_course.yaml.
+speed: 0.30
+zones:
+  - {name: stairs, x: [2.3, 4.4], speed: 0.50, lookahead: 0.30}
+waypoints:
+  - {id: start, x: 4.6, y: 4.95, kind: start}
+  - {id: top, x: 2.2, y: 4.95, kind: end}
