@@ -159,11 +159,6 @@ def rpl_traversal_success(env: ManagerBasedRlEnv, goal_distance: float = 5.6) ->
   return rpl_feature_complete(env, goal_distance).float() * env.episode_length_buf.float()
 
 
-def rpl_ramp_tracking_success(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """Record successful ramp tracking as an episode 0/1 average."""
-  return env.termination_manager.get_term("ramp_tracking_success").float() * env.episode_length_buf.float()
-
-
 def foot_clearance(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
   """Height of each foot above the highest ground point under its sole. [B, F]
 

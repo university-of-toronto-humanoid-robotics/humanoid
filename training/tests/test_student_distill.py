@@ -24,71 +24,23 @@ from g1_comp.student_trainer import (  # noqa: E402
 
 
 class StudentDistillationTest(unittest.TestCase):
-  def test_ramp_expert_uses_2d_commands_and_timeout_curriculum(self):
-    from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
-
+  def test_ramp_expert_uses_forward_corridor(self):
     cfg = rpl_env_cfg("ramps")
     twist = cfg.commands["twist"]
-    self.assertIs(type(twist), UniformVelocityCommandCfg)
-    self.assertLess(twist.ranges.lin_vel_x[0], 0)
-    self.assertLess(twist.ranges.lin_vel_y[0], 0)
-    self.assertGreater(twist.ranges.lin_vel_y[1], 0)
-    self.assertEqual(twist.ranges.ang_vel_z, (-1.0, 1.0))
-    self.assertEqual(twist.rel_heading_envs, 0.5)
-    self.assertEqual(cfg.scene.terrain.terrain_generator.num_rows, 10)
-    self.assertEqual(cfg.episode_length_s, 4.0)
-    self.assertNotIn("rpl_feature_complete", cfg.terminations)
-    self.assertIn("ramp_tracking_success", cfg.terminations)
-    self.assertIn("wall_contact", cfg.rewards)
-    self.assertEqual(cfg.rewards["wall_contact"].weight, -3.0)
-    self.assertIn("wall_contact", [sensor.name for sensor in cfg.scene.sensors])
-    self.assertEqual(cfg.rewards["body_ang_vel"].weight, -0.2)
-    self.assertEqual(cfg.rewards["body_orientation_l2"].weight, -1.25)
-    self.assertEqual(rpl_env_cfg("ascend").rewards["body_ang_vel"].weight, -0.05)
-    self.assertEqual(next(iter(cfg.events)), "reset_base")
-    self.assertIs(cfg.curriculum["terrain_levels"].func, lanes.rpl_ramp_field_progress)
+    self.assertIsInstance(twist, lanes.RplForwardCommandCfg)
+    self.assertEqual(twist.ranges.lin_vel_x, (0.2, 0.8))
+    self.assertEqual(twist.ranges.lin_vel_y, (-0.1, 0.1))
+    self.assertEqual(twist.ranges.ang_vel_z, (-0.5, 0.5))
+    self.assertEqual(twist.rel_heading_envs, 1.0)
+    self.assertIn("rpl_feature_complete", cfg.terminations)
+    self.assertNotIn("ramp_tracking_success", cfg.terminations)
+    self.assertIs(cfg.curriculum["terrain_levels"].func, lanes.rpl_feature_progress)
+    self.assertEqual(cfg.rewards["body_ang_vel"].weight, -0.05)
+    self.assertEqual(cfg.rewards["body_orientation_l2"].weight, -1.0)
+    terrain = cfg.scene.terrain.terrain_generator.sub_terrains["ramps"]
+    self.assertEqual(terrain.feature, "ramps")
     play_cfg = rpl_env_cfg("ramps", play=True)
     self.assertEqual(play_cfg.scene.terrain.terrain_generator.num_rows, 1)
-    self.assertEqual(list(play_cfg.events)[:2], ["randomize_terrain", "reset_base"])
-
-    up = torch.tensor([True, False, False])
-    down = torch.tensor([False, True, True])
-    class Terrain:
-      terrain_levels = torch.tensor([1, 2, 3])
-
-      def update_env_origins(self, env_ids, move_up, move_down):
-        self.up = move_up
-        self.down = move_down
-
-    terrain = Terrain()
-    terms = {"time_out": torch.tensor([True, True, False]),
-             "ramp_tracking_success": up, "fell_over": down,
-             "ramp_field_bounds": torch.tensor([False, False, True])}
-    env = SimpleNamespace(scene=SimpleNamespace(terrain=terrain),
-                          termination_manager=SimpleNamespace(get_term=terms.__getitem__))
-    lanes.rpl_ramp_field_progress(env, torch.arange(3))
-    self.assertEqual(terrain.up.tolist(), [True, False, False])
-    self.assertEqual(terrain.down.tolist(), [False, True, True])
-
-  def test_ramp_tracking_requires_motion_and_tracks_yaw(self):
-    command = torch.tensor([[0.4, 0.0, 0.5], [0.0, 0.0, 0.0], [0.4, 0.0, 0.5]])
-    robot = SimpleNamespace(root_link_lin_vel_b=torch.tensor([[0.4, 0.0, 0.0],
-                                                               [0.0, 0.0, 0.0],
-                                                               [0.0, 0.0, 0.0]]),
-                            root_link_ang_vel_b=torch.tensor([[0.0, 0.0, 0.5],
-                                                               [0.0, 0.0, 0.0],
-                                                               [0.0, 0.0, -0.5]]))
-    env = SimpleNamespace(num_envs=3, device="cpu", max_episode_length=4,
-                          episode_length_buf=torch.zeros(3, dtype=torch.long),
-                          command_manager=SimpleNamespace(get_command=lambda _: command),
-                          scene={"robot": SimpleNamespace(data=robot)})
-    success = lanes.RampFieldTrackingSuccess(None, env)
-    for step in range(1, 5):
-      env.episode_length_buf[:] = step
-      result = success(env)
-    self.assertEqual(result.tolist(), [True, False, False])
-    success.reset(torch.tensor([0]))
-    self.assertEqual(success.good_steps.tolist(), [0.0, 0.0, 0.0])
 
   def test_six_expert_exposure_stages_and_checkpoint_anchor(self):
     args = SimpleNamespace(profile="six", exposure_schedule_updates=1000)

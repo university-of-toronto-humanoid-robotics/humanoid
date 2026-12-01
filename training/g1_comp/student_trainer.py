@@ -362,9 +362,7 @@ class StudentTrainer:
           self.student.update_normalization(TensorDict({"student": student_input}, batch_size=[len(student_input)]))
           resets += done.sum()
           term = pool.env.unwrapped.termination_manager
-          success_term = ("time_out" if feature == "flat" else
-                          "ramp_tracking_success" if feature == "ramps" else
-                          "rpl_feature_complete")
+          success_term = "time_out" if feature == "flat" else "rpl_feature_complete"
           completions += term.get_term(success_term).sum()
           falls += term.get_term("fell_over").sum()
         observations = torch.cat(observed)

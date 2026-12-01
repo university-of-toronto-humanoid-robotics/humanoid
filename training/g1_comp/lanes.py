@@ -117,54 +117,6 @@ def rpl_outside_tile(env: ManagerBasedRlEnv, half_width: float) -> torch.Tensor:
   )
 
 
-def rpl_ramp_field_bounds(env: ManagerBasedRlEnv, half_extent: float) -> torch.Tensor:
-  """Reset before a randomly commanded robot leaves its 2D ramp tile."""
-  terrain = env.scene.terrain
-  assert terrain is not None and terrain.env_origins is not None
-  pos = env.scene["robot"].data.root_link_pos_w[:, :2]
-  return ((pos - terrain.env_origins[:, :2]).abs() > half_extent).any(dim=1)
-
-
-def rpl_ramp_field_progress(env: ManagerBasedRlEnv, env_ids: torch.Tensor) -> torch.Tensor:
-  """Advance for tracking commands through a full episode; step down on failure."""
-  terrain = env.scene.terrain
-  assert terrain is not None
-  terms = env.termination_manager
-  move_up = terms.get_term("ramp_tracking_success")[env_ids]
-  move_down = (terms.get_term("time_out")[env_ids] |
-               terms.get_term("fell_over")[env_ids] |
-               terms.get_term("ramp_field_bounds")[env_ids]) & ~move_up
-  terrain.update_env_origins(env_ids, move_up, move_down)
-  return torch.mean(terrain.terrain_levels.float())
-
-
-class RampFieldTrackingSuccess:
-  """Count command tracking over the episode before crediting a ramp level."""
-
-  def __init__(self, cfg, env: ManagerBasedRlEnv):
-    del cfg
-    self.good_steps = torch.zeros(env.num_envs, device=env.device)
-    self.commanded_steps = torch.zeros_like(self.good_steps)
-
-  def __call__(self, env: ManagerBasedRlEnv) -> torch.Tensor:
-    target = env.command_manager.get_command("twist")
-    robot = env.scene["robot"].data
-    moving = (torch.linalg.vector_norm(target[:, :2], dim=1) > 0.15) | (target[:, 2].abs() > 0.2)
-    linear_error = torch.linalg.vector_norm(target[:, :2] - robot.root_link_lin_vel_b[:, :2], dim=1)
-    yaw_error = (target[:, 2] - robot.root_link_ang_vel_b[:, 2]).abs()
-    self.commanded_steps += moving.float()
-    self.good_steps += (moving & (linear_error < 0.40) & (yaw_error < 0.60)).float()
-    return ((env.episode_length_buf >= env.max_episode_length) &
-            (self.commanded_steps >= 0.5 * env.max_episode_length) &
-            (self.good_steps >= 0.5 * self.commanded_steps))
-
-  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
-    if env_ids is None:
-      env_ids = slice(None)
-    self.good_steps[env_ids] = 0.0
-    self.commanded_steps[env_ids] = 0.0
-
-
 @dataclass(kw_only=True)
 class MazeVelocityCommandCfg(LaneVelocityCommandCfg):
   """Visit ordered position targets through the door and wall passages."""

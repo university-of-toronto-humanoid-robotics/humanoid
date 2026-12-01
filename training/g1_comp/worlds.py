@@ -464,61 +464,6 @@ def rpl_world_cfg(feature: str, beam_group: int = 0) -> TerrainGeneratorCfg:
 
 
 @dataclass(kw_only=True)
-class RplRampFieldTerrainCfg(SubTerrainCfg):
-  """A bounded two-dimensional field filled with course-sized ramp tiles."""
-
-  size: tuple[float, float] = (6.0, 6.0)
-
-  def __post_init__(self) -> None:
-    self.flat_patch_sampling = {"spawn": FlatPatchSamplingCfg(num_patches=8, patch_radius=0.25)}
-
-  def function(self, difficulty: float, spec: mujoco.MjSpec, rng: np.random.Generator) -> TerrainOutput:
-    length, width = self.size
-    tile = _Tile(spec, width / 2, width)
-    tile.geoms.append(TerrainGeometry(
-      geom=make_plane(tile.body, self.size, 0.0, center_zero=False)[0], color=_color("floor")
-    ))
-    # Nine 0.61 m tiles fit inside a 6 m field with walls flush against them.
-    # The wall body is separate so the contact reward excludes the ramps.
-    tiles_per_side = 9
-    border = (length - tiles_per_side * RAMP_TILE) / 2
-    tile.box("wall", 0.0, length, 0.0, border, LANE_WALL_HEIGHT)
-    tile.box("wall", 0.0, length, width - border, width, LANE_WALL_HEIGHT)
-    tile.box("wall", 0.0, border, border, width - border, LANE_WALL_HEIGHT)
-    tile.box("wall", length - border, length, border, width - border, LANE_WALL_HEIGHT)
-    low = RAMP_BASE * difficulty
-    high = low + RAMP_TILE * math.tan(math.radians(_lerp(4.0, MAX_RAMP_ANGLE, difficulty)))
-    middle = (low + high) / 2
-    half = RAMP_TILE / 2
-    directions = ("+x", "-x", "+y", "-y")
-    # Every exposed floor cell is a ramp, including the center spawn cell.
-    for ix in range(-4, 5):
-      for iy in range(-4, 5):
-        x = length / 2 + ix * RAMP_TILE
-        y = width / 2 + iy * RAMP_TILE
-        tile.wedge(x, y, half, half, str(rng.choice(directions)), low, high)
-    spawns = np.array([
-      [length / 2 + rng.uniform(-0.025, 0.025),
-       width / 2 + rng.uniform(-0.025, 0.025), middle]
-      for _ in range(8)
-    ])
-    return TerrainOutput(
-      origin=np.array([length / 2, width / 2, middle]),
-      geometries=tile.geoms,
-      flat_patches={"spawn": spawns},
-    )
-
-
-def rpl_ramp_field_world_cfg() -> TerrainGeneratorCfg:
-  """Ten difficulty rows of the same bounded 2D ramp patch."""
-  terrain = RplRampFieldTerrainCfg()
-  return TerrainGeneratorCfg(
-    size=terrain.size, border_width=10.0, num_rows=10, num_cols=1,
-    add_lights=True, sub_terrains={"ramps": terrain},
-  )
-
-
-@dataclass(kw_only=True)
 class MazeTerrainCfg(SubTerrainCfg):
   """One corridor tile with offset doorways and optional floor obstacles."""
 

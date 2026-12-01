@@ -19,11 +19,12 @@ from pathlib import Path
 import _setup  # noqa: F401  (registers the course task)
 import torch
 
-from evaluation.route import ROUTE, CourseMap, build_paths, load_route, start_before_waypoint
+from evaluation.route import (ROUTE, CourseMap, build_paths, build_waypoint_paths,
+                              load_route, start_before_waypoint)
 from evaluation.student_course import student_course_env_cfg
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
 from g1_comp.camera import head_camera_cfg
-from g1_comp.student_actor import TemporalStudentActor
+from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
 from g1_comp.student_depth import DEPTH_PITCH_DEG, attach_student_depth
 from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
@@ -71,6 +72,9 @@ def main() -> None:
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--output", type=Path)
   parser.add_argument("--no-log", action="store_true")
+  parser.add_argument("--simplified", action="store_true",
+                      help="Walk each waypoint straight, then turn in place. "
+                           "Never command forward speed and yaw at the same time.")
   args = parser.parse_args()
   if not args.checkpoint.is_file():
     parser.error(f"Student checkpoint not found: {args.checkpoint}")
@@ -79,27 +83,38 @@ def main() -> None:
   saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
   if saved.get("stage") not in ("bc", "dagger") or "student" not in saved:
     raise ValueError("Expected a BC or DAgger student_*.pt checkpoint")
-  obs_dim = saved.get("observation_dim", TemporalStudentActor.OBS_DIM)
-  if obs_dim == DepthStudentActor.OBS_DIM:
-    actor_cls = DepthStudentActor
+  # Checkpoints saved before observation_dim are the two-map CNN.
+  obs_dim = saved.get("observation_dim", LegacyTemporalStudentActor.OBS_DIM)
+  if obs_dim == LegacyTemporalStudentActor.OBS_DIM:
+    actor_cls = LegacyTemporalStudentActor
+    history_length = 2
   elif obs_dim == TemporalStudentActor.OBS_DIM:
     actor_cls = TemporalStudentActor
+    history_length = 5
+  elif obs_dim == DepthStudentActor.OBS_DIM:
+    actor_cls = DepthStudentActor
+    history_length = 5
   else:
     raise ValueError(f"Unsupported student observation size: {obs_dim}")
   map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else None
 
   route = load_route(args.route)
   course = CourseMap.load()
-  outbound, returning, smoothed = build_paths(route, course)
+  if args.simplified:
+    outbound, returning = build_waypoint_paths(route, course)
+    smoothed = []
+  else:
+    outbound, returning, smoothed = build_paths(route, course)
   start = (start_before_waypoint(route, course, outbound, args.start_waypoint, args.start_lead_m)
            if args.start_waypoint else None)
   print(f"Student map: {args.map_mode}; route: {outbound.length:.2f} m out, "
-        f"{returning.length:.2f} m back; smoothed corners: {', '.join(smoothed) or 'none'}")
+        f"{returning.length:.2f} m back; "
+        f"{'straight segments and in-place turns' if args.simplified else 'smoothed corners: ' + (', '.join(smoothed) or 'none')}")
   if actor_cls is DepthStudentActor:
     print(f"Depth student: {DEPTH_PITCH_DEG:.0f}° torso camera, 64x64 depth, "
           f"{obs_dim} observations. Open Controls > Camera Feeds in Viser.")
   torch.manual_seed(args.seed)
-  cfg = student_course_env_cfg(args.map_mode, map_cfg)
+  cfg = student_course_env_cfg(args.map_mode, map_cfg, history_length=history_length)
   if actor_cls is DepthStudentActor:
     cfg = attach_student_depth(cfg)
   if args.head_camera:
@@ -126,7 +141,8 @@ def main() -> None:
               (datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + "_" + args.map_mode))
     evaluator = RouteEvaluation(env, StudentMapPolicy(policy), route, course, outbound, returning,
                                 output, args.max_seconds, record_metrics=not args.no_log,
-                                start_s=start.progress_s if start else 0.0)
+                                start_s=start.progress_s if start else 0.0,
+                                simplified=args.simplified)
     evaluator.checkpoint = args.checkpoint.resolve()
     evaluator.route_path = args.route.resolve()
     try:

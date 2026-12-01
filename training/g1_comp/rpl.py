@@ -83,10 +83,9 @@ def rpl_env_cfg(
   foothold_contact_force: float = 1.0,
   foothold_weight: float | None = None,
 ) -> ManagerBasedRlEnvCfg:
-  """Specialize the world and commands; retain the 791-input policy and rewards.
+  """Specialize only the world and commands; retain the 791-input policy and rewards.
 
-  Stairs and ramps inherit G1-Rough-HeightMap's rewards. Ramps use a 2D field
-  with independent x/y/yaw commands; the other experts use forward lanes. Obstacles inherit
+  Stairs and ramps inherit G1-Rough-HeightMap's rewards. Obstacles inherit
   G1-Open-HeightMap's arm-posture and beam-clearance rewards as well.
   """
   if feature not in RPL_TASKS.values():
@@ -96,9 +95,6 @@ def rpl_env_cfg(
     foothold_weight = -5.0 if feature == "descend" else -1.0
   cfg = open_heightmap_env_cfg(play=play) if feature == "obstacles" else g1_rough_heightmap_env_cfg(play=play)
   if feature == "ramps":
-    # The torso carries the depth camera; damp roll/pitch motion and tilt on ramps.
-    cfg.rewards["body_ang_vel"].weight = -0.2
-    cfg.rewards["body_orientation_l2"].weight = -1.25
     cfg.rewards["arm_joint_velocity"] = RewardTermCfg(
       func=envs_mdp.joint_vel_l2,
       weight=-0.001,
@@ -121,9 +117,6 @@ def rpl_env_cfg(
               "contact_weight": 0.5, "completion_bonus": 0.5,
               "alternation_factor": 0.5, "window_duration": 0.30},
     )
-
-  if feature == "ramps":
-    return _rpl_ramp_field_cfg(cfg, play)
 
   old = cfg.commands["twist"]
   assert isinstance(old, UniformVelocityCommandCfg)
@@ -184,51 +177,6 @@ def rpl_env_cfg(
   )
   if not play:
     cfg.curriculum["terrain_levels"] = CurriculumTermCfg(func=lanes.rpl_feature_progress)
-  return cfg
-
-
-def _rpl_ramp_field_cfg(cfg: ManagerBasedRlEnvCfg, play: bool) -> ManagerBasedRlEnvCfg:
-  """Use flat-style random commands on a walled, two-dimensional ramp patch."""
-  twist = cfg.commands["twist"]
-  assert isinstance(twist, UniformVelocityCommandCfg)
-  twist.resampling_time_range = (1.5, 3.0)
-  twist.rel_standing_envs = 0.05
-  twist.heading_command = True
-  twist.rel_heading_envs = 0.5  # the other half get direct randomized yaw rates
-  twist.ranges = UniformVelocityCommandCfg.Ranges(
-    lin_vel_x=(-0.5, 1.0), lin_vel_y=(-0.5, 0.5),
-    ang_vel_z=(-1.0, 1.0), heading=(-math.pi, math.pi),
-  )
-  cfg.curriculum.pop("command_vel", None)
-  world = worlds.rpl_ramp_field_world_cfg()
-  _use_world(cfg, world, play)
-  if play:
-    world.num_rows = world.num_cols = 1
-    cfg.sim.nconmax = 512
-    cfg.viewer.distance = 3.0
-  else:
-    cfg.episode_length_s = 4.0
-    cfg.curriculum["terrain_levels"] = CurriculumTermCfg(func=lanes.rpl_ramp_field_progress)
-
-  events = dict(cfg.events)
-  randomize = events.pop("randomize_terrain", None)
-  events.pop("reset_base", None)
-  cfg.events = {
-    **({"randomize_terrain": randomize} if randomize is not None else {}),
-    "reset_base": EventTermCfg(
-      func=envs_mdp.reset_root_state_from_flat_patches, mode="reset",
-      params={"patch_name": "spawn", "pose_range": {"yaw": (-math.pi, math.pi)},
-              "velocity_range": {}},
-    ),
-    **events,
-  }
-  cfg.terminations["ramp_field_bounds"] = TerminationTermCfg(
-    func=lanes.rpl_ramp_field_bounds, params={"half_extent": world.size[0] / 2 - 0.2},
-  )
-  cfg.terminations["ramp_tracking_success"] = TerminationTermCfg(
-    func=lanes.RampFieldTrackingSuccess, time_out=True,
-  )
-  cfg.metrics["traversal_success"] = MetricsTermCfg(func=mdp.rpl_ramp_tracking_success)
   return cfg
 
 

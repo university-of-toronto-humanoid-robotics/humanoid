@@ -28,6 +28,7 @@ from evaluation.route import (
   RouteFollower,
   RouteStart,
   build_paths,
+  build_waypoint_paths,
   load_route,
   start_before_waypoint,
 )
@@ -50,7 +51,8 @@ class RouteEvaluation:
 
   def __init__(self, env, policy, route: dict, course: CourseMap,
                outbound, returning, output: Path, max_seconds: float,
-               record_metrics: bool = True, start_s: float = 0.0) -> None:
+               record_metrics: bool = True, start_s: float = 0.0,
+               simplified: bool = False) -> None:
     self.env = env
     self.base = env.unwrapped
     self.policy = policy
@@ -62,6 +64,7 @@ class RouteEvaluation:
     self.max_seconds = max_seconds
     self.record_metrics = record_metrics
     self.start_s = start_s
+    self.simplified = simplified
     self.robot = self.base.scene["robot"]
     self.foot_contacts = self.base.scene["feet_ground_contact"]
     self.twist = self.base.command_manager.get_term("twist")
@@ -85,7 +88,8 @@ class RouteEvaluation:
 
   def start_trial(self) -> None:
     self.trial_no += 1
-    self.follower = RouteFollower(self.route, self.outbound, self.returning)
+    self.follower = RouteFollower(self.route, self.outbound, self.returning,
+                                  simplified=self.simplified)
     self.follower.reset(self.start_s)
     self.status = "running"
     self.step_count = 0
@@ -331,6 +335,7 @@ class RouteViewer(ViserPlayViewer):
     info = (
       f"<b>Status:</b> {ev.status}<br>"
       f"<b>Phase:</b> {ev.follower.phase}<br>"
+      f"<b>Commands:</b> {'straight walk or turn in place' if ev.follower.simplified else 'look-ahead'}<br>"
       f"<b>Next target:</b> {ev.next_goal or '—'}<br>"
       f"<b>Progress:</b> {ev.progress:.1%}<br>"
       f"<b>Forward speed (target / measured / command):</b> "
@@ -475,6 +480,9 @@ def main() -> None:
   parser.add_argument("--max-seconds", type=float, default=300.0)
   parser.add_argument("--output", type=Path)
   parser.add_argument("--no-log", action="store_true", help="Visualize without recording metrics or writing files")
+  parser.add_argument("--simplified", action="store_true",
+                      help="Walk each waypoint straight, then turn in place. "
+                           "Never command forward speed and yaw at the same time.")
   args = parser.parse_args()
   if not args.checkpoint.is_file():
     parser.error(f"Checkpoint not found: {args.checkpoint}")
@@ -483,11 +491,15 @@ def main() -> None:
 
   route = load_route(args.route)
   course = CourseMap.load()
-  outbound, returning, smoothed = build_paths(route, course)
+  if args.simplified:
+    outbound, returning = build_waypoint_paths(route, course)
+    smoothed = []
+  else:
+    outbound, returning, smoothed = build_paths(route, course)
   start = (start_before_waypoint(route, course, outbound, args.start_waypoint, args.start_lead_m)
            if args.start_waypoint else None)
   print(f"Route: {outbound.length:.2f} m out, {returning.length:.2f} m back; "
-        f"smoothed corners: {', '.join(smoothed) or 'none'}")
+        f"{'straight segments and in-place turns' if args.simplified else 'smoothed corners: ' + (', '.join(smoothed) or 'none')}")
   cfg = load_env_cfg(TASK, play=True)
   if args.head_camera or fpv_enabled():
     if not any(sensor.name == "head_camera" for sensor in cfg.scene.sensors or ()):
@@ -508,7 +520,8 @@ def main() -> None:
     output = args.output or TRAINING / "logs" / "route_eval" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     evaluator = RouteEvaluation(env, policy, route, course, outbound, returning,
                                 output, args.max_seconds, record_metrics=not args.no_log,
-                                start_s=start.progress_s if start else 0.0)
+                                start_s=start.progress_s if start else 0.0,
+                                simplified=args.simplified)
     evaluator.checkpoint = args.checkpoint.resolve()
     evaluator.route_path = args.route.resolve()
     try:

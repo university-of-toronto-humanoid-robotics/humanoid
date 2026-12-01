@@ -60,8 +60,8 @@ BC-with-demos and full-resume options. The new scripts default to 8,000 replay
 samples per terrain (instead of 50,000) because each depth-bearing observation
 is much larger. They save under `logs/student_depth_distill/<stage>/` unless
 `--run-dir` is set. Start with few environments: rendering depth for every
-parallel robot increases GPU work and memory. The listed ramp teacher predates
-the current walled 2D ramp field and should be replaced after retraining.
+parallel robot increases GPU work and memory. The ramp teacher is the corridor
+expert `models/RPL/ramps/model_v2_3498_best.pt`.
 Evaluate one on the competition route with
 `scripts/eval_student_course_route.py`. The script selects this actor when the
 checkpoint reports 7,775 observations and attaches the same 64×64 depth camera.
@@ -74,32 +74,20 @@ has a CPU/GPU observation check; DAgger training is not part of this prototype.
 
 `RPL-Ascend-Stairs`, `RPL-Descend-Stairs`, `RPL-Ramps`, and `RPL-Obstacles`
 use the same 791 actor inputs, 806 critic inputs, 29 joint actions, and MLP
-as `G1-Flat-HeightMap`. Stair and obstacle experts use one-way lanes with a
-10-row terrain curriculum; reaching the far side ends the episode and promotes
-the terrain level. Stairs start below or above the steps according to the task.
-Obstacles contain the course-style beams and door sill. `RPL-Ramps` instead
-uses a walled, 6 m square field filled to the walls with 0.61 m ramp tiles,
-including the spawn area. It samples forward,
-backward, sideways, and yaw commands every 1.5–3 s, with half of the turning
-commands targeting a heading. Each episode starts near the field's center with
-a randomized yaw. The ramp angle rises across ten curriculum levels. Completing
-a 4 s episode while tracking the commanded motion for at least half its active
-steps advances a level; falling, leaving the field, or missing that threshold
-drops a level. Stairs and ramps keep `G1-Rough-HeightMap` rewards; obstacles
-keep `G1-Open-HeightMap` rewards,
+as `G1-Flat-HeightMap`. Each is a one-way lane with a 10-row terrain curriculum;
+reaching the far side ends the episode and promotes the terrain level. Stairs
+start below or above the steps according to the task. Obstacles contain the
+course-style beams and door sill. Stairs and ramps keep
+`G1-Rough-HeightMap` rewards; obstacles keep `G1-Open-HeightMap` rewards,
 including its beam-clearance and arm-posture terms. The existing height-map
 scan noise is retained during training, matching `G1-Flat-HeightMap`.
 Training uses a grid of independent tiles, one feature per robot. Playback shows
 only one tile, so an ascending stair does not lead into a second tile's lower floor.
-The generated walled lanes and the `RPL-Ramps` field penalize robot contact
+The generated walled lanes, including all four RPL tasks, penalize robot contact
 with corridor walls and doorway panels (reward weight −3). The contact sensor
 excludes floors, stair treads, ramps, sills, and step-over beams. Existing
-checkpoints keep the same observation and action layout, but a ramp expert
-trained on the old forward lane should be fine-tuned on the 2D field before it
-is used as a teacher for the new ramp distribution. Ramp `traversal_success`
-logs full-episode velocity tracking success, not lane completion. `RPL-Ramps`
-uses a stronger torso roll/pitch angular velocity penalty (−0.2) and upright
-orientation penalty (−1.25) to stabilize the torso-mounted depth camera.
+checkpoints keep the same observation and action layout. The corridor ramp
+expert is `models/RPL/ramps/model_v2_3498_best.pt`.
 
 The four RPL tasks also have two separate foot safety penalties. `penalty_stumble`
 returns 1 for a control step when either foot's world-frame net terrain contact

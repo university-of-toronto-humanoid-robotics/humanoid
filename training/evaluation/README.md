@@ -56,6 +56,7 @@ has the same policy observation and action layout.
 | `--max-seconds N` | Simulated-time limit; defaults to 300 seconds. |
 | `--output DIR` | Results directory; defaults to `logs/route_eval/<timestamp>/`. |
 | `--no-log` | Visualize without saving evaluation files. |
+| `--simplified` | Replace corner-smoothing with straight walks and in-place turns. Forward speed and yaw are never commanded together. The same flag works on the student evaluator. |
 
 With logging enabled, the evaluator saves step-by-step CSV data, a JSON trial
 summary, and a copy of the route. The route waypoints can be edited in
@@ -70,7 +71,7 @@ evaluation.
 The student evaluator uses the same competition course, route, velocity
 controller, and viewers. It loads a BC or DAgger `student_*.pt` checkpoint;
 the separate `demos_*.pt` file is not needed for playback.
-The same `--start-waypoint` and `--start-lead-m` options work for the student.
+The same `--start-waypoint`, `--start-lead-m`, and `--simplified` options work for the student.
 Starting before an obstacle gives its map history time to fill in.
 
 From `training/`, choose a map mode in Viser:

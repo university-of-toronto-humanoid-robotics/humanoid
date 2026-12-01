@@ -27,6 +27,10 @@ SPEED_KP = 0.8
 SPEED_FILTER_SECONDS = 0.30
 YAW_RATE_KP = 0.8
 YAW_RATE_FILTER_SECONDS = 0.30
+# Simplified mode turns in place once heading error exceeds the enter band, and
+# starts walking again only after it is back inside the exit band.
+SIMPLIFIED_TURN_ENTER = math.radians(10)
+SIMPLIFIED_TURN_EXIT = math.radians(4)
 
 
 def obstacle_mask(heights: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -195,10 +199,37 @@ def build_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath, l
         raise ValueError(f"Target {p['id']} moved off the route during smoothing")
       goal_s[p["id"]] = float(s[idx])
   outbound = RoutePath(xy, s, goal_s)
-  reverse_xy = xy[::-1].copy()
-  reverse_s = outbound.length - s[::-1]
-  reverse_goal_s = {name: outbound.length - distance for name, distance in goal_s.items()}
-  return outbound, RoutePath(reverse_xy, reverse_s, reverse_goal_s), smoothed
+  return outbound, _reversed_path(outbound), smoothed
+
+
+def build_waypoint_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath]:
+  """Straight segments through every waypoint, with no corner smoothing."""
+  points = route["waypoints"]
+  coords = np.array([[p["x"], p["y"]] for p in points], dtype=float)
+  if (np.linalg.norm(np.diff(coords, axis=0), axis=1) < 1e-6).any():
+    raise ValueError("Consecutive waypoints must differ")
+  step = course.res / 2
+  path = [coords[0]]
+  for corner in coords[1:]:
+    path.extend(_line(path[-1], corner, step)[1:])
+  xy = np.asarray(path)
+  keep = np.r_[True, np.linalg.norm(np.diff(xy, axis=0), axis=1) > 1e-9]
+  xy = xy[keep]
+  s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+  goal_s = {}
+  for p, coord in zip(points, coords):
+    if p["kind"] in {"start", "goal", "end"}:
+      idx = int(np.argmin(np.linalg.norm(xy - coord, axis=1)))
+      goal_s[p["id"]] = float(s[idx])
+  outbound = RoutePath(xy, s, goal_s)
+  return outbound, _reversed_path(outbound)
+
+
+def _reversed_path(path: RoutePath) -> RoutePath:
+  reverse_xy = path.xy[::-1].copy()
+  reverse_s = path.length - path.s[::-1]
+  reverse_goal_s = {name: path.length - distance for name, distance in path.goal_s.items()}
+  return RoutePath(reverse_xy, reverse_s, reverse_goal_s)
 
 
 @dataclass
@@ -213,12 +244,21 @@ class Command:
 
 
 class RouteFollower:
-  """Pure-pursuit-style look-ahead commands in the robot's body frame."""
+  """Pure-pursuit-style look-ahead commands in the robot's body frame.
 
-  def __init__(self, route: dict, outbound: RoutePath, returning: RoutePath) -> None:
+  With simplified=True, each waypoint segment is walked in a straight line and
+  heading changes happen in place. Forward speed and yaw rate are never both
+  nonzero. A heading error past 10 degrees stops the walk and turns; walking
+  resumes once the error is back under 4 degrees, which corrects drift without
+  steering through the turn.
+  """
+
+  def __init__(self, route: dict, outbound: RoutePath, returning: RoutePath,
+               simplified: bool = False) -> None:
     self.route = route
     self.paths = {"outbound": outbound, "return": returning}
     self.radius = float(route["goal_radius_m"])
+    self.simplified = simplified
     self.reset()
 
   def reset(self, start_s: float = 0.0) -> None:
@@ -235,6 +275,8 @@ class RouteFollower:
     self.target_yaw_rate = 0.0
     self.filtered_vx: float | None = None
     self.filtered_yaw_rate: float | None = None
+    self._turning = False
+    self.segment_index = self._segment_index_at(start_s, "outbound") if self.simplified else 0
 
   def _goals(self) -> list[dict]:
     points = self.route["waypoints"]
@@ -242,32 +284,59 @@ class RouteFollower:
       return [p for p in points[1:] if p["kind"] in {"goal", "end"}]
     return [p for p in reversed(points[:-1]) if p["kind"] in {"goal", "start"}]
 
-  def update(self, cad_xy: np.ndarray, yaw: float, measured_vx: float | None = None,
-             dt: float = 0.02, measured_yaw_rate: float | None = None) -> Command:
-    if self.phase == "complete":
-      self.target_yaw_rate = 0.0
-      return Command(0, 0, 0, 0, 1, "complete", None)
+  def _segment_ends(self, phase: str) -> list[tuple[np.ndarray, np.ndarray]]:
+    points = self.route["waypoints"]
+    if phase == "return":
+      points = list(reversed(points))
+    coords = [np.array([p["x"], p["y"]], dtype=float) for p in points]
+    return list(zip(coords, coords[1:]))
+
+  def _segment_index_at(self, distance: float, phase: str) -> int:
+    """Segment containing an arc length; a waypoint itself starts the next leg."""
+    remaining = max(0.0, distance)
+    segments = self._segment_ends(phase)
+    for index, (start, end) in enumerate(segments):
+      length = float(np.linalg.norm(end - start))
+      if index == len(segments) - 1 or remaining < length - 1e-4:
+        return index
+      remaining -= length
+    return 0
+
+  def _advance_goals(self, cad_xy: np.ndarray) -> None:
     goals = self._goals()
     while self.goal_index < len(goals):
       goal = goals[self.goal_index]
       if np.linalg.norm(cad_xy - [goal["x"], goal["y"]]) > self.radius:
         break
       self.goal_index += 1
-    if self.goal_index == len(goals):
-      if self.phase == "outbound":
-        self.phase = "return"
-        self.progress_s = 0.0
-        self.goal_index = 0
-        self.filtered_vx = None
-        self.filtered_yaw_rate = None
-        goals = self._goals()
-      else:
-        self.phase = "complete"
-        self.target_yaw_rate = 0.0
-        return Command(0, 0, 0, 0, 1, "complete", None)
+    if self.goal_index < len(goals):
+      return
+    if self.phase == "outbound":
+      self.phase = "return"
+      self.progress_s = 0.0
+      self.goal_index = 0
+      self.filtered_vx = None
+      self.filtered_yaw_rate = None
+      self._turning = False
+      self.segment_index = 0
+      return
+    self.phase = "complete"
+
+  def update(self, cad_xy: np.ndarray, yaw: float, measured_vx: float | None = None,
+             dt: float = 0.02, measured_yaw_rate: float | None = None) -> Command:
+    if self.phase == "complete":
+      self.target_yaw_rate = 0.0
+      return Command(0, 0, 0, 0, 1, "complete", None)
+    self._advance_goals(cad_xy)
+    if self.phase == "complete":
+      self.target_yaw_rate = 0.0
+      return Command(0, 0, 0, 0, 1, "complete", None)
+    if self.simplified:
+      return self._update_simplified(cad_xy, yaw, measured_vx, dt, measured_yaw_rate)
 
     path = self.paths[self.phase]
     self.progress_s, cross_track = path.nearest(cad_xy, self.progress_s)
+    goals = self._goals()
     next_goal = goals[self.goal_index]
     goal_id = next_goal["id"]
     goal_xy = np.array([next_goal["x"], next_goal["y"]])
@@ -321,3 +390,81 @@ class RouteFollower:
       self.filtered_yaw_rate = None
     fraction = (self.progress_s + (path.length if self.phase == "return" else 0.0)) / (2 * path.length)
     return Command(vx, vy, yaw_rate, cross_track, float(fraction), self.phase, goal_id)
+
+  def _update_simplified(self, cad_xy: np.ndarray, yaw: float, measured_vx: float | None,
+                         dt: float, measured_yaw_rate: float | None) -> Command:
+    """Walk the current straight leg, or turn in place, but never both."""
+    path = self.paths[self.phase]
+    self.progress_s, cross_track = path.nearest(cad_xy, self.progress_s)
+    segments = self._segment_ends(self.phase)
+    while self.segment_index < len(segments) - 1:
+      if np.linalg.norm(cad_xy - segments[self.segment_index][1]) > self.radius:
+        break
+      self.segment_index += 1
+      self._turning = False
+      self.filtered_vx = None
+      self.filtered_yaw_rate = None
+    start, end = segments[self.segment_index]
+    direction = end - start
+    length = float(np.linalg.norm(direction))
+    direction = direction / length
+    along = float(np.clip(np.dot(cad_xy - start, direction), 0.0, length))
+    on_stairs = 2.3 <= cad_xy[0] <= 3.8
+    near_door = 9.3 <= cad_xy[0] <= 10.8
+    carrot_s = min(length, along + (0.30 if on_stairs or near_door else 0.45))
+    carrot = start + direction * carrot_s
+    desired = math.atan2(float(carrot[1] - cad_xy[1]), float(carrot[0] - cad_xy[0]))
+    heading_error = math.atan2(math.sin(desired - yaw), math.cos(desired - yaw))
+    if self._turning:
+      self._turning = abs(heading_error) > SIMPLIFIED_TURN_EXIT
+    else:
+      self._turning = abs(heading_error) > SIMPLIFIED_TURN_ENTER
+
+    goal = self._goals()[self.goal_index]
+    if self._turning:
+      vx = vy = 0.0
+      self.target_vx = 0.0
+      self.filtered_vx = None
+      target_yaw_rate = float(np.clip(2.0 * heading_error, -1.0, 1.0))
+      self.target_yaw_rate = target_yaw_rate
+      yaw_rate = target_yaw_rate
+      if measured_yaw_rate is not None:
+        if self.filtered_yaw_rate is None:
+          self.filtered_yaw_rate = target_yaw_rate
+        else:
+          alpha = 1.0 - math.exp(-dt / YAW_RATE_FILTER_SECONDS)
+          self.filtered_yaw_rate += alpha * (measured_yaw_rate - self.filtered_yaw_rate)
+        yaw_rate = float(np.clip(
+          target_yaw_rate + YAW_RATE_KP * (target_yaw_rate - self.filtered_yaw_rate),
+          -1.0, 1.0,
+        ))
+      else:
+        self.filtered_yaw_rate = None
+    else:
+      self.target_yaw_rate = 0.0
+      self.filtered_yaw_rate = None
+      yaw_rate = 0.0
+      on_ramps = 6.1 <= cad_xy[0] <= 8.6
+      speed = CRUISE_SPEED
+      if near_door:
+        speed = 0.18
+      elif on_stairs:
+        speed = STAIR_SPEED
+      elif on_ramps:
+        speed = RAMP_SPEED
+      speed *= float(np.clip(np.linalg.norm(end - cad_xy) / 0.40, 0.4, 1.0))
+      vx = speed
+      self.target_vx = vx
+      if measured_vx is not None:
+        if self.filtered_vx is None:
+          self.filtered_vx = vx
+        else:
+          alpha = 1.0 - math.exp(-dt / SPEED_FILTER_SECONDS)
+          self.filtered_vx += alpha * (measured_vx - self.filtered_vx)
+        max_vx = 0.30 if near_door else 0.80
+        vx = float(np.clip(vx + SPEED_KP * (vx - self.filtered_vx), 0.0, max_vx))
+      else:
+        self.filtered_vx = None
+      vy = 0.0
+    fraction = (self.progress_s + (path.length if self.phase == "return" else 0.0)) / (2 * path.length)
+    return Command(vx, vy, yaw_rate, cross_track, float(fraction), self.phase, goal["id"])

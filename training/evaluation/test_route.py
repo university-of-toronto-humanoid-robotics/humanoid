@@ -4,7 +4,8 @@ import unittest
 
 import numpy as np
 
-from evaluation.route import CourseMap, RouteFollower, build_paths, load_route, start_before_waypoint
+from evaluation.route import (CourseMap, RouteFollower, build_paths, build_waypoint_paths,
+                              load_route, start_before_waypoint)
 
 
 class RouteTests(unittest.TestCase):
@@ -92,6 +93,38 @@ class RouteTests(unittest.TestCase):
     follower.reset(start.progress_s)
     self.assertEqual(follower.update(start.xy, start.yaw).next_goal, "D1")
     self.assertGreater(follower.progress_s, self.outbound.goal_s["C2"])
+
+  def test_simplified_never_mixes_forward_and_yaw(self) -> None:
+    outbound, returning = build_waypoint_paths(self.route, self.course)
+    follower = RouteFollower(self.route, outbound, returning, simplified=True)
+    start = np.array([11.0, 4.21])
+    end = np.array([10.80, 4.65])
+    heading = float(np.arctan2(end[1] - start[1], end[0] - start[0]))
+    aligned = follower.update(start, heading)
+    self.assertGreater(aligned.vx, 0.0)
+    self.assertEqual((aligned.vy, aligned.yaw_rate), (0.0, 0.0))
+
+    follower.reset()
+    small = follower.update(start, heading + np.deg2rad(5))
+    self.assertGreater(small.vx, 0.0)
+    self.assertEqual(small.yaw_rate, 0.0)
+
+    follower.reset()
+    turning = follower.update(start, heading + np.deg2rad(40))
+    self.assertEqual((turning.vx, turning.vy), (0.0, 0.0))
+    self.assertNotEqual(turning.yaw_rate, 0.0)
+
+    # Standing on P4 and still facing P3-P4, the next leg toward A1 is a turn in place.
+    corner = start_before_waypoint(self.route, self.course, outbound, "P4", 0.0)
+    incoming = float(np.arctan2(0.0, 9.38 - 9.75))
+    follower.reset(corner.progress_s)
+    command = follower.update(corner.xy, incoming)
+    self.assertEqual((command.vx, command.vy), (0.0, 0.0))
+    self.assertNotEqual(command.yaw_rate, 0.0)
+    for offset in np.linspace(-np.pi, np.pi, 25, endpoint=False):
+      follower.reset()
+      command = follower.update(start, heading + offset)
+      self.assertFalse(command.vx > 0.0 and command.yaw_rate != 0.0)
 
 
 if __name__ == "__main__":
