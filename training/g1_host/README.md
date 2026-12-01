@@ -36,7 +36,7 @@ of one continues on any other (`--from`).
 ## Commands (from `training/` in the container)
 
 ```bash
-python g1_host/scripts/train.py HoST-Ground --env.scene.num-envs 1024          # train (laptop: smoke tests only)
+python g1_host/scripts/train.py HoST-Ground --env.scene.num-envs 1024          # train (see the sections below)
 python g1_host/scripts/play.py HoST-Ground --viewer viser --checkpoint-file logs/rsl_rl/host_ground/<run>/model_<N>.pt
 python g1_host/scripts/play.py HoST-Supine-Mixed --agent zero --viewer viser    # see the worlds, robots just fall
 python g1_host/scripts/eval.py --task HoST-Ground --checkpoint <model> [--robustness] [--video]
@@ -49,11 +49,79 @@ python g1_host/scripts/bench.py HoST-Ground --num-envs 1024 2048               #
 Then open <http://localhost:8080> for the viewer. Play and eval use the final action
 bound (0.25) and no pull force, as the paper's evaluation.
 
-**Real training happens on the H100 cluster:** see [`cluster/README.md`](cluster/README.md)
-(one page, written for whoever submits the jobs). Laptop speed (RTX 4060, `bench.py`):
-13,000 steps/s at 1,024 robots (4 s per iteration), 16,500 at 2,048 using 2 GB of GPU
-memory, so 4,096-16,384 robots fit an 80 GB H100 with lots of room; a 12,000-iteration
-policy takes most of a day on the laptop.
+**Where to train:** on Google Colab or a laptop (both below), or on the H100 cluster
+([`cluster/README.md`](cluster/README.md), one page for whoever submits the jobs).
+
+## Train on Google Colab
+
+Open [`colab/train_host.ipynb`](https://colab.research.google.com/github/University-of-Toronto-Humanoid-Robotics/humanoid/blob/marki-standup/training/g1_host/colab/train_host.ipynb)
+in Colab, choose a GPU (Runtime > Change runtime type), and run cells 1-4. Then:
+
+- **START** a new run, from zero: cell 6. It refuses if that name already has a saved model.
+- **CONTINUE** a run after a disconnect or a stop: cell 7, with the same task and run
+  name. It refuses if there is no saved model with that name.
+
+Cell 5 is a quick test that training works, and cells 8 and 9 test a policy and record
+videos. Everything is saved in Google Drive, in `humanoid_standup/logs/` (about 6 GB
+for Ground and the two mixed policies). No GitHub or W&B login is needed. The robot
+count (4,096) has not been tested on Colab's GPUs; lower it if memory runs out.
+
+## Train on a laptop (RTX 4060, 8 GB)
+
+Keep it plugged in. Start Docker Desktop, then:
+
+```bash
+docker start humanoid-dev-1
+docker exec -it humanoid-dev-1 bash
+source /opt/mjlab/bin/activate && cd /workspaces/humanoid/training
+```
+
+Run one training at a time. **START a new run, from zero** (here it is named `flat1`).
+Use it once per name: a second time would train from zero again, in a second folder
+with the same name, and overwrite the log. To start over, pick a new name (`flat2`).
+
+```bash
+setsid nohup python g1_host/scripts/train.py HoST-Ground --agent.run-name flat1 --env.scene.num-envs 4096 > logs/flat1.log 2>&1 &
+```
+
+**CONTINUE that run** after stopping it or after a restart. It picks up from the newest
+checkpoint (saved every 100 iterations) and adds to the same log. If the run is
+finished, it does nothing. If there is no checkpoint with that name, it starts from
+zero, so check the name.
+
+```bash
+setsid nohup python g1_host/scripts/train.py HoST-Ground --continue flat1 --env.scene.num-envs 4096 >> logs/flat1.log 2>&1 &
+```
+
+The robot count can change when you continue. If you set `--agent.max-iterations N`,
+give the same N when you continue: it is the total.
+
+```bash
+tail -f logs/flat1.log                                                          # watch (Ctrl+C only stops watching)
+grep -aE "Learning iteration|pull_force|beta:|success_rate|ETA" logs/flat1.log | tail -5
+pkill -f "[t]rain.py"                                                           # stop
+python g1_host/scripts/eval.py --task HoST-Ground --run flat1 --video           # test (after stopping)
+```
+
+Then the same with `HoST-Prone-Mixed` and `HoST-Supine-Mixed` (change the log name
+too). Train each from scratch. Don't combine `--from` with `--continue`: `--from`
+brings the other run's finished curriculum (no pull force) and its iteration count.
+
+Measured on flat ground (`HoST-Ground`); the hours are for its 12,000 iterations:
+
+| Robots | s per iteration | steps/s | Hours |
+|---|---|---|---|
+| 1,024 | 4.0 | 12,900 | 13 |
+| 2,048 | 6.2 | 16,500 | 21 |
+| 4,096 | 10.7 | 19,000 | 36 |
+
+Fewer robots make each iteration faster but give it less data, so they may need more
+iterations. The mixed tasks (20,000 iterations) are not timed yet: at the same speed
+they would take 35 h at 2,048 robots and 59 h at 4,096, and their terrain probably
+makes them slower. Check `nvidia-smi`: if memory gets close to 8 GB, or iterations
+become several times slower, use fewer robots. `bench.py` reports only PyTorch's
+memory, not the simulator's, so don't use its memory number or its recommended
+robot count to decide what fits.
 
 `eval.py --gallery` is the "does it work everywhere" test: 19 scenarios (flat on the
 back / face down / each side / random fall, platform, walls at 30 and 60 deg, slopes
@@ -148,4 +216,5 @@ hip/knee Kp to 200/275 on the real G1 to close a torque gap.
 | `algorithm.py` | multi-critic PPO with L2C2 (port of HoST's rsl_rl) |
 | `runner.py` | what train/play use: reward groups, logging, checkpoints, ONNX export |
 | `scripts/` | train, play, eval (+ gallery, videos), check, check_ppo, bench |
+| `colab/` | the Colab notebook: install, START, CONTINUE, test |
 | `cluster/` | Killarney / Slurm: setup, smoke test, training array, collect |
