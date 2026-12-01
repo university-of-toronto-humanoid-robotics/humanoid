@@ -54,7 +54,7 @@ bound (0.25) and no pull force, as the paper's evaluation.
 
 ## Train on Google Colab
 
-Open [`colab/train_host.ipynb`](https://colab.research.google.com/github/University-of-Toronto-Humanoid-Robotics/humanoid/blob/marki-standup/training/g1_host/colab/train_host.ipynb)
+Open [`colab/train_host.ipynb`](https://colab.research.google.com/github/university-of-toronto-humanoid-robotics/humanoid/blob/marki-standup/training/g1_host/colab/train_host.ipynb)
 in Colab, choose a GPU (Runtime > Change runtime type), and run cells 1-4. Then:
 
 - **START** a new run, from zero: cell 6. It refuses if that name already has a saved model.
