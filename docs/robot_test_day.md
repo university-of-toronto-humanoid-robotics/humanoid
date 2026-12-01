@@ -41,7 +41,7 @@ Agree on one stop word. Anyone says it: Safety puts the robot in damping, Operat
    (Ubuntu with ROS 2 Jazzy instead? See Part I for RViz.)
 2. Have an SSH client: Mac and Windows 10/11 have `ssh` in Terminal / PowerShell already.
 3. Get the code: it is on `main` on GitHub. The Jetson will clone it (Part C needs
-   the Jetson on the internet), or copy it from the laptop (Part C, step 4b): download the branch as a ZIP from
+   the Jetson on the internet), or copy it from the laptop (Part C, step 4b): download `main` as a ZIP from
    GitHub now, in case.
 
 ---
@@ -91,7 +91,7 @@ Robot: hanging in the gantry, powered on, Unitree's software in its normal state
 
 1. **Get the code:**
    ```
-   cd ~ && git clone https://github.com/University-of-Toronto-Humanoid-Robotics/humanoid.git
+   cd ~ && git clone https://github.com/university-of-toronto-humanoid-robotics/humanoid.git
    ```
    (Private repository: GitHub asks for a username and a personal access token as the password.)
    **4b, no internet on the Jetson:** from the laptop, copy the ZIP over and unpack it:
