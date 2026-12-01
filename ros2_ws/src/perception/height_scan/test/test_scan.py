@@ -18,8 +18,8 @@ def world_grid(height_at):
     return height_at(*np.meshgrid(centres, centres, indexing='ij')).astype(float)
 
 
-def scan_of(observed, filled=None, yaw=0.0, feet_ground=0.0):
-    return compute_scan(observed, filled, TOP, RES, (0.0, 0.0, Z), yaw, feet_ground)
+def scan_of(observed, filled=None, yaw=0.0, feet_ground=0.0, soles=()):
+    return compute_scan(observed, filled, TOP, RES, (0.0, 0.0, Z), yaw, feet_ground, soles)
 
 
 def test_shape_and_order():
@@ -86,3 +86,25 @@ def test_observed_ground_wins_over_the_feet():
     scan, observed, _ = scan_of(np.full((N, N), 0.2), filled=np.zeros((N, N)), feet_ground=0.0)
     assert scan == pytest.approx(np.full(N_POINTS, Z - 0.2))
     assert observed == 1.0
+
+
+def test_planted_foot_overrides_the_map_under_its_sole_only():
+    # The map remembers a leg as a 0.3 m bump all around the robot; the left foot is planted on the floor.
+    bump = np.full((N, N), 0.3)
+    scan, observed, from_feet = scan_of(bump, soles=[(0.0, 0.1, 0.0, 0.0)])
+    pts = OFFSETS
+    under = (pts[:, 0] >= -0.06) & (pts[:, 0] <= 0.13) & (np.abs(pts[:, 1] - 0.1) <= 0.04)
+    assert under.sum() >= 4
+    assert scan[under] == pytest.approx(Z)
+    assert scan[~under] == pytest.approx(Z - 0.3)
+    assert observed == pytest.approx(1 - under.mean()) and from_feet == pytest.approx(under.mean())
+
+
+def test_each_foot_keeps_its_own_height_and_the_sole_turns_with_it():
+    # One foot on a 0.2 m step ahead, the other on the floor, each turned 90 deg: the sole runs across.
+    soles = [(0.2, 0.0, math.pi / 2, 0.2), (-0.2, 0.0, math.pi / 2, 0.0)]
+    scan, _, _ = scan_of(np.full((N, N), np.nan), filled=np.zeros((N, N)), soles=soles)
+    at = lambda x, y: scan[np.argmin(np.hypot(OFFSETS[:, 0] - x, OFFSETS[:, 1] - y))]
+    assert at(0.2, 0.1) == pytest.approx(Z - 0.2)     # 0.1 m to the side is along a turned sole
+    assert at(-0.2, 0.1) == pytest.approx(Z)
+    assert at(0.3, 0.0) == pytest.approx(Z)           # 0.1 m ahead is beside it: the feet's lower ground

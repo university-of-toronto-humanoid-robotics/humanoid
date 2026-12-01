@@ -19,6 +19,9 @@ FORWARD = 0.3               # m, grid centre ahead of the pelvis
 CLIP = (-1.0, 2.0)          # m; -1 is "too tall to climb", 2 is "deep drop" or nothing there
 STANDING_HEIGHT = 0.78      # m, pelvis above flat ground when standing
 NEAR = 0.5                  # m, the zone under the robot where unseen ground is taken from the feet
+# The sole around the ankle_roll_link origin (its contact points are at x -0.05..0.12, y +-0.03), plus a cm.
+SOLE_X = (-0.06, 0.13)      # m, heel to toe
+SOLE_Y = 0.04               # m, half-width
 
 _along = np.arange(-SIZE[0] / 2, SIZE[0] / 2 + RESOLUTION / 2, RESOLUTION)
 _across = np.arange(-SIZE[1] / 2, SIZE[1] / 2 + RESOLUTION / 2, RESOLUTION)
@@ -64,15 +67,29 @@ def sample(layer, top_xy, resolution, points):
     return out
 
 
-def compute_scan(observed, filled, top_xy, resolution, pelvis_xyz, yaw, feet_ground):
+def under_soles(points, soles):
+    """Each point's ground from a planted sole it lies under (NaN if none). soles: [(x, y, yaw, ground z)]."""
+    ground = np.full(len(points), np.nan)
+    for x, y, yaw, z in soles:
+        d = points - (x, y)
+        c, s = np.cos(yaw), np.sin(yaw)
+        along, across = d @ (c, s), d @ (-s, c)
+        ground[(along >= SOLE_X[0]) & (along <= SOLE_X[1]) & (np.abs(across) <= SOLE_Y)] = z
+    return ground
+
+
+def compute_scan(observed, filled, top_xy, resolution, pelvis_xyz, yaw, feet_ground, soles=()):
     """The policy's scan from an elevation map.
 
     observed:    the map's measured heights (elevation_mapping_cupy's `elevation` layer), NaN where never seen.
     filled:      its gap-filled heights (`inpaint`), or None.
     feet_ground: the ground height under the feet (the lower sole).
+    soles:       the planted feet, [(x, y, yaw, ground z)]: the ground under them is known exactly.
 
     The upside-down Mid-360 on the head can't see the ground within about 0.94 m (its view stops 52 deg below
     horizontal), and that's most of the scan. The map remembers cells seen from farther away; for the rest:
+      - points under a planted foot take that foot's sole height, even if the map has them: the map's memory
+        there can hold a leg the LiDAR saw, or a step edge blurred by a few cm of pose error;
       - cells the map has observed are used as they are;
       - unobserved points less than NEAR from the pelvis, under the robot, take the ground under the feet;
       - unobserved points farther out take the inpainted layer, or the feet's ground if that has nothing either.
@@ -91,5 +108,10 @@ def compute_scan(observed, filled, top_xy, resolution, pelvis_xyz, yaw, feet_gro
     seen = np.isfinite(ground)
     from_feet = ~seen & (_NEAR_MASK | ~np.isfinite(fill))
     ground = np.where(seen, ground, np.where(from_feet, feet_ground, fill))
+    sole = under_soles(points, soles)
+    planted = np.isfinite(sole)
+    ground = np.where(planted, sole, ground)
+    seen &= ~planted
+    from_feet |= planted
     scan = np.clip(pelvis_xyz[2] - ground, *CLIP)
     return scan, float(seen.mean()), float(from_feet.mean())

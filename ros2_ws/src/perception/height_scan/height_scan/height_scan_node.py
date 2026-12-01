@@ -9,7 +9,8 @@ Subscribes:  /elevation_mapping_node/elevation_map_filter  grid_map_msgs/GridMap
              TF: <map frame> -> pelvis, and -> each foot frame (robot_state_publisher, from /joint_states)
 Publishes:   /height_scan                 Float32MultiArray, the 693 values for the policy
              /height_scan/observed_share  Float32, 0-1: share of the points the map has really observed
-             /height_scan/feet_share      Float32, 0-1: share taken from the ground under the feet
+             /height_scan/feet_share      Float32, 0-1: share taken from the feet (unseen ground near the robot,
+                                          and the ground under a planted foot)
              /height_scan/points          PointCloud2, the scan as points, for RViz (only if someone listens)
 
 Nothing is published on /height_scan until there is a map and a pelvis pose: the controller must not walk on a
@@ -52,11 +53,17 @@ class HeightScanNode(Node):
         self.pelvis_frame = p('pelvis_frame', 'pelvis')
         self.foot_frames = p('foot_frames', ['left_ankle_roll_link', 'right_ankle_roll_link'])
         self.sole_depth = p('sole_depth', 0.035)     # m, sole below the ankle_roll_link origin (G1 geometry)
+        # The G1 has no foot contact sensors: a foot that has stayed within planted_radius for the last
+        # planted_window is taken as planted. Over a window, not between two TF updates: the foot's pose jitters by
+        # about a cm from one update to the next. A swinging foot covers ~15 cm in 0.15 s.
+        self.planted_window = p('planted_window_s', 0.15)
+        self.planted_radius = p('planted_radius', 0.03)  # m
         self.max_map_age = Duration(seconds=p('max_map_age_s', 1.0))
         rate = p('rate_hz', 50.0)                    # the policy's rate
 
         self.map = None
         self.map_stamp = None
+        self.foot_track = {}                         # frame -> [(stamp s, position)], the last planted_window
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.create_subscription(GridMap, map_topic, self.on_map, 1)
@@ -86,6 +93,21 @@ class HeightScanNode(Node):
         except TransformException:
             return None
 
+    def planted(self, frame, tf):
+        """Whether a foot is planted: it has stayed put for the whole of the last planted_window."""
+        stamp = Time.from_msg(tf.header.stamp).nanoseconds * 1e-9
+        t = tf.transform.translation
+        pos = np.array([t.x, t.y, t.z])
+        track = self.foot_track.setdefault(frame, [])
+        if track and stamp < track[-1][0]:
+            track.clear()                            # time went back (sim reset or bag loop)
+        if not track or stamp > track[-1][0]:
+            track.append((stamp, pos))
+        while len(track) > 1 and track[1][0] <= stamp - self.planted_window:
+            track.pop(0)                             # keep one pose at or before the window's start
+        return (track[0][0] <= stamp - self.planted_window
+                and all(np.linalg.norm(p - pos) < self.planted_radius for _, p in track))
+
     def tick(self):
         if self.map is None:
             self.get_logger().info('Waiting for the elevation map', throttle_duration_sec=5.0)
@@ -102,14 +124,22 @@ class HeightScanNode(Node):
         t = pelvis.transform.translation
         pos = np.array([t.x, t.y, t.z])
         yaw = yaw_of(pelvis.transform.rotation)
-        feet = [f.transform.translation.z - self.sole_depth for f in map(self.lookup, self.foot_frames) if f]
+        feet, soles = [], []
+        for frame in self.foot_frames:
+            f = self.lookup(frame)
+            if f is None:
+                continue
+            ft = f.transform.translation
+            feet.append(ft.z - self.sole_depth)
+            if self.planted(frame, f):
+                soles.append((ft.x, ft.y, yaw_of(f.transform.rotation), ft.z - self.sole_depth))
         if not feet:
             self.get_logger().warn('No foot transforms; taking the ground under the robot as standing height',
                                    throttle_duration_sec=5.0)
         feet_ground = min(feet) if feet else pos[2] - STANDING_HEIGHT
 
         scan, observed, from_feet = compute_scan(self.map['observed'], self.map['filled'], self.map['top'],
-                                                 self.map['resolution'], pos, yaw, feet_ground)
+                                                 self.map['resolution'], pos, yaw, feet_ground, soles)
         msg = Float32MultiArray()
         msg.layout.dim = [
             MultiArrayDimension(label='across', size=N_ACROSS, stride=N_ACROSS * N_ALONG),
