@@ -1,0 +1,11 @@
+# Up the stairs with the navigator: ros2_ws/src/navigation/routes/stairs.yaml, from the flat section 0.6 m before the
+# first step to the landing. Quicker than course_full.yaml for checking the stairs alone.
+scene: sim/g1_course_scene.xml
+spawn: {x: 4.6, y: 4.95, yaw: 3.141592653589793}
+duration: 90.0
+policy:
+  type: rsl_rl_g1_heightmap
+  checkpoint: training/models/g1_open_heightmap/model_10992.pt
+motion:
+  type: navigator
+  route: stairs

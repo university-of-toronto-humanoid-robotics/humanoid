@@ -1,15 +1,34 @@
-# The whole course, start area to landing (sim/competition/README.md for the layout). Starts at the spawn of
-# sim/scenarios/course_full.yaml (11.6, 4.2, facing -x). Every point keeps 0.3 m from anything tall: the
-# navigation tests check this against the course map.
-speed: 0.4
+# The Mobility Trial: from the start area through the door, step-over, ramps and flat section, up the stairs to the
+# landing and the end, then the same way back to the start. The same route and speeds as Kartik's mjlab course
+# evaluation (training/evaluation/mobility_route.json and route.py), where the walking policy finished the course,
+# except the stairs zone: it starts earlier and is faster (0.50 for 0.30), as in our sim the policy often marches in
+# place at the first step if it arrives slowly.
+# The goals (A1 ... D1) are the targets from the competition rules, page 3, approximated: adjust them if the surveyed
+# markers differ. Starts at the spawn of sim/scenarios/course_full.yaml.
+speed: 0.30
+goal_radius: 0.25
+return: true
+zones:
+  - {name: door, x: [9.3, 10.8], speed: 0.18, lookahead: 0.30, max_speed: 0.30}
+  - {name: ramps, x: [6.1, 8.6], speed: 0.45}
+  - {name: stairs, x: [2.3, 4.4], speed: 0.50, lookahead: 0.30}   # from just past C2: at the first step already walking
 waypoints:
-  - {x: 11.0, y: 5.05}                            # in line with the door, north of the open door leaf
-  - {x: 9.5, y: 4.15}                             # through the door, parallel to the leaf (tight: 0.6 m free)
-  - {x: 8.9, y: 3.8}
-  - {x: 8.1, y: 3.8}                              # past the board at x = 8.5 on its open (south) side
-  - {x: 6.5, y: 4.75}                             # across the ramps to the board at x = 6.1's open (north) side
-  - {x: 5.5, y: 4.75}
-  - {x: 4.9, y: 4.3}                              # through the gap by the partition at x = 4.9
-  - {x: 4.45, y: 4.3}
-  - {x: 4.0, y: 4.95, yaw: 180, tolerance: 0.05}  # square up in front of the stairs (channel y 4.55-5.35)
-  - {x: 1.9, y: 4.95, yaw: 180}                   # straight up the five steps, stop on the landing
+  - {id: S, x: 11.00, y: 4.21, kind: start}                # starting location
+  - {id: P1, x: 10.80, y: 4.65, smooth: false}             # around the open door leaf
+  - {id: P2, x: 10.10, y: 4.65, smooth: false}             # approach the doorway
+  - {id: P3, x: 9.75, y: 4.25, smooth: false}              # doorway centre
+  - {id: P4, x: 9.38, y: 4.25, smooth: false}              # clear of the doorway
+  - {id: A1, x: 9.10, y: 4.95, kind: goal}                 # step-over, first target
+  - {id: A2, x: 8.85, y: 3.45, kind: goal}                 # step-over, second target
+  - {id: B1, x: 6.45, y: 3.45, kind: goal}                 # ramps, first target
+  - {id: B2, x: 7.75, y: 4.98, kind: goal}                 # ramps, second target
+  - {id: P5, x: 6.25, y: 4.98}                             # leave the ramps
+  - {id: C1, x: 5.48, y: 4.98, kind: goal}                 # flat, first target
+  - {id: P6, x: 5.25, y: 4.30}                             # approach the partition
+  - {id: P7, x: 4.55, y: 4.30}                             # past the partition
+  - {id: C2, x: 4.20, y: 4.95, kind: goal}                 # flat, second target
+  - {id: P8, x: 3.66, y: 4.96, smooth: false}              # foot of the stairs
+  - {id: P9, x: 3.00, y: 4.96, smooth: false}              # middle of the stairs
+  - {id: P10, x: 2.30, y: 4.96, smooth: false}             # top of the stairs
+  - {id: D1, x: 1.75, y: 4.20, kind: goal}                 # landing target
+  - {id: E, x: 1.75, y: 3.50, kind: end}                   # ending location
