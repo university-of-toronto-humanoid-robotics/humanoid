@@ -176,8 +176,10 @@ def main() -> None:
     node = rclpy.create_node('keyboard_teleop')
     cmd_pub = node.create_publisher(Twist, CMD_TOPIC, 10)
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    mode_pub = node.create_publisher(String, '/g1/autonomy_mode', latched)
-    mode_pub.publish(String(data='teleop'))
+    # Declare the autonomy level, unless the operator console does (it owns /g1/autonomy_mode when it runs).
+    if node.declare_parameter('declare_autonomy', True).value:
+        mode_pub = node.create_publisher(String, '/g1/autonomy_mode', latched)
+        mode_pub.publish(String(data='teleop'))
 
     state = {'velocity': (0.0, 0.0, 0.0), 'tilt': 0.0, 'seen': None}
 

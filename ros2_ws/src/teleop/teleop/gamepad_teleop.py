@@ -49,6 +49,7 @@ DEFAULTS = {
     'button_reset': 4,  # SHARE (Xbox: View)
 }
 DEADZONE = 0.1  # stick travel ignored around the centre, so a resting stick is zero
+INPUT_STATE_TOPIC = '/operator/input_state'
 JOY_TIMEOUT = 0.5  # s without a controller message before the robot is stopped
 
 
@@ -162,8 +163,10 @@ def main() -> None:
 
     cmd_pub = node.create_publisher(Twist, CMD_TOPIC, 10)
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    mode_pub = node.create_publisher(String, '/g1/autonomy_mode', latched)
-    mode_pub.publish(String(data='teleop'))
+    # Declare the autonomy level, unless the operator console does (it owns /g1/autonomy_mode when it runs).
+    if node.declare_parameter('declare_autonomy', True).value:
+        mode_pub = node.create_publisher(String, '/g1/autonomy_mode', latched)
+        mode_pub.publish(String(data='teleop'))
 
     state = {'velocity': (0.0, 0.0, 0.0), 'tilt': 0.0, 'seen': None}
 
@@ -180,6 +183,9 @@ def main() -> None:
     reset = ResetRequest(node)
     nav_stop = NavigatorStop(node)
     node.create_subscription(Joy, '/joy', lambda m: pad.update(m.axes, m.buttons, time.monotonic()), 10)
+    # LOCKED / DRIVING / NO CONTROLLER, for the operator console: on every change, and once a second.
+    input_pub = node.create_publisher(String, INPUT_STATE_TOPIC, 10)
+    shown = {'note': None, 'when': 0.0}
 
     def publish(c: Command) -> None:
         msg = Twist()
@@ -212,6 +218,10 @@ def main() -> None:
                 nav_stop.request()
             cmd = pad.command(now)
             publish(cmd)
+            note = pad.note(now)
+            if note != shown['note'] or now - shown['when'] > 1.0:
+                input_pub.publish(String(data=note))
+                shown['note'], shown['when'] = note, now
             if show:
                 age = None if state['seen'] is None else now - state['seen']
                 others = max(0, node.count_publishers(CMD_TOPIC) - 1)
