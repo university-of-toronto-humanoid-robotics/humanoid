@@ -433,8 +433,10 @@ class MazeTerrainCfg(SubTerrainCfg):
     for x in (3.15, 6.85):
       tile.beam((x, lo), (x, hi), beam_top)
 
-    # Flat start spots away from the constrictions and obstacles.
-    start_locations = ((0.4, 0.0),) if self.preview_start_only else ((0.4, 0.0), (3.15, offset))
+    # Flat start spots away from the constrictions and obstacles. The second is
+    # past the doorway on its centre line (a route waypoint), clear of the first
+    # beam at x = 3.15: feet reach about 0.2 m from the pelvis at any yaw.
+    start_locations = ((0.4, 0.0),) if self.preview_start_only else ((0.4, 0.0), (2.7, offset))
     spots = np.array([
       [start_locations[k][0] + rng.uniform(-0.08, 0.08),
        tile.yc + start_locations[k][1] + rng.uniform(-0.08, 0.08), 0.0]

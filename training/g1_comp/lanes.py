@@ -35,6 +35,14 @@ class LaneVelocityCommandCfg(UniformVelocityCommandCfg):
   keep_direction_prob: float = 0.7
   """Chance a new command keeps the robot's current lane direction, so most robots
   cross a whole part instead of turning back halfway."""
+  turn_in_place_prob: float = 0.0
+  """Share of new heading commands more than `turn_in_place_angle` off the robot's
+  heading that are met by turning on the spot (no forward or sideways speed) until
+  within that angle, then walking: what the course route follower commands."""
+  turn_in_place_angle: float = 0.65
+  turn_in_place_gain: float = 2.0
+  """Yaw rate per rad of heading error while turning on the spot (the route
+  follower's; mjlab's heading_control_stiffness is 0.5)."""
 
   def build(self, env: ManagerBasedRlEnv) -> LaneVelocityCommand:
     return LaneVelocityCommand(self, env)
@@ -46,6 +54,8 @@ class LaneVelocityCommand(UniformVelocityCommand):
   def __init__(self, cfg: LaneVelocityCommandCfg, env: ManagerBasedRlEnv):
     super().__init__(cfg, env)
     self.lane_direction = torch.zeros(self.num_envs, device=self.device)  # 0 (+x) or pi (-x)
+    self.turning = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+    self.walk_vel = torch.zeros(self.num_envs, 2, device=self.device)  # the speeds after the turn
 
   def _random_direction(self, n: int) -> torch.Tensor:
     return torch.where(torch.rand(n, device=self.device) < 0.5, 0.0, math.pi)
@@ -56,17 +66,36 @@ class LaneVelocityCommand(UniformVelocityCommand):
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     super()._resample_command(env_ids)
-    if self.cfg.lane_prob <= 0.0:
-      return
     n = len(env_ids)
-    keep = torch.rand(n, device=self.device) < self.cfg.keep_direction_prob
-    direction = torch.where(keep, self.lane_direction[env_ids], self._random_direction(n))
-    self.lane_direction[env_ids] = direction
-    jitter = (torch.rand(n, device=self.device) * 2 - 1) * self.cfg.heading_jitter
-    along = torch.rand(n, device=self.device) < self.cfg.lane_prob
-    self.heading_target[env_ids] = torch.where(
-      along, wrap_to_pi(direction + jitter), self.heading_target[env_ids]
-    )
+    if self.cfg.lane_prob > 0.0:
+      keep = torch.rand(n, device=self.device) < self.cfg.keep_direction_prob
+      direction = torch.where(keep, self.lane_direction[env_ids], self._random_direction(n))
+      self.lane_direction[env_ids] = direction
+      jitter = (torch.rand(n, device=self.device) * 2 - 1) * self.cfg.heading_jitter
+      along = torch.rand(n, device=self.device) < self.cfg.lane_prob
+      self.heading_target[env_ids] = torch.where(
+        along, wrap_to_pi(direction + jitter), self.heading_target[env_ids]
+      )
+    if self.cfg.turn_in_place_prob > 0.0:
+      error = wrap_to_pi(self.heading_target[env_ids] - self.robot.data.heading_w[env_ids]).abs()
+      self.turning[env_ids] = (
+        self.is_heading_env[env_ids] & ~self.is_standing_env[env_ids]
+        & (error > self.cfg.turn_in_place_angle)
+        & (torch.rand(n, device=self.device) < self.cfg.turn_in_place_prob)
+      )
+      self.walk_vel[env_ids] = self.vel_command_b[env_ids, :2]
+
+  def _update_command(self) -> None:
+    super()._update_command()  # heading_error and the yaw rate toward the target
+    if self.cfg.turn_in_place_prob <= 0.0:
+      return
+    aligned = self.heading_error.abs() <= self.cfg.turn_in_place_angle
+    done = self.turning & aligned  # facing the target: walk at the sampled speeds
+    self.turning &= ~aligned
+    vel = torch.where(done[:, None], self.walk_vel, self.vel_command_b[:, :2])
+    self.vel_command_b[:, :2] = torch.where(self.turning[:, None], 0.0, vel)
+    yaw_rate = (self.cfg.turn_in_place_gain * self.heading_error).clamp(*self.cfg.ranges.ang_vel_z)
+    self.vel_command_b[:, 2] = torch.where(self.turning, yaw_rate, self.vel_command_b[:, 2])
 
 
 @dataclass(kw_only=True)

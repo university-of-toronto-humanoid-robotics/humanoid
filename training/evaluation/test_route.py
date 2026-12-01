@@ -46,6 +46,16 @@ class RouteTests(unittest.TestCase):
     aligned = follower.update(start, 2.0)
     self.assertGreater(aligned.vx, 0.0)
 
+  def test_turn_keeps_direction_with_target_behind(self) -> None:
+    follower = RouteFollower(self.route, self.outbound, self.returning)
+    start = np.array([11.0, 4.21])
+    target = self.outbound.point_at(0.5) - start
+    behind = float(np.arctan2(target[1], target[0])) + np.pi
+    first = follower.update(start, behind - 0.05)  # error -(pi - 0.05): turn right
+    wrapped = follower.update(start, behind + 0.05)  # error wraps to +(pi - 0.05)
+    self.assertLess(first.yaw_rate, 0.0)
+    self.assertLess(wrapped.yaw_rate, 0.0)
+
   def test_speed_feedback_raises_command_when_stalled(self) -> None:
     follower = RouteFollower(self.route, self.outbound, self.returning)
     start = np.array([11.0, 4.21])

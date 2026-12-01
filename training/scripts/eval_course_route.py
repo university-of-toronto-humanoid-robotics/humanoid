@@ -3,6 +3,9 @@
 From training/:
   python scripts/eval_course_route.py --viewer viser
   python scripts/eval_course_route.py --viewer none --max-seconds 2
+  python scripts/eval_course_route.py --device cpu   # default: cuda:0 when available
+  python scripts/eval_course_route.py --start C2     # spawn on a route waypoint
+  python scripts/eval_course_route.py --task G1-Open-Maze-HeightMap-v2   # show that task's rewards
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import mujoco
 import numpy as np
 import torch
 
+from g1_comp.sensors import FOOT_SENSOR_NAMES
 from evaluation.route import (
   COURSE_START_XY,
   ROUTE,
@@ -37,6 +41,10 @@ from mjlab.viewer.base import VerbosityLevel
 
 TRAINING = Path(__file__).resolve().parents[1]
 TASK = "G1-Course-HeightMap"
+# --task: whose rewards the course shows. Same policy layout as TASK.
+REWARD_TASKS = ("G1-Course-HeightMap", "G1-Rough-HeightMap", "G1-Open-HeightMap",
+                "G1-Open-HeightMap-v2", "G1-Open-Maze-HeightMap", "G1-Open-Maze-HeightMap-v2")
+MAZE_ONLY_REWARDS = ("wall_proximity",)  # measured against the maze tile's walls
 DEFAULT_CHECKPOINT = TRAINING / "models" / "best_g1_rough_heightmap" / "model_5996.pt"
 
 
@@ -45,7 +53,9 @@ class RouteEvaluation:
 
   def __init__(self, env, policy, route: dict, course: CourseMap,
                outbound, returning, output: Path, max_seconds: float,
-               record_metrics: bool = True) -> None:
+               record_metrics: bool = True, start_id: str = "S", start_s: float = 0.0) -> None:
+    self.start_id = start_id
+    self.start_s = start_s
     self.env = env
     self.base = env.unwrapped
     self.policy = policy
@@ -79,7 +89,7 @@ class RouteEvaluation:
 
   def start_trial(self) -> None:
     self.trial_no += 1
-    self.follower = RouteFollower(self.route, self.outbound, self.returning)
+    self.follower = RouteFollower(self.route, self.outbound, self.returning, self.start_s)
     self.status = "running"
     self.step_count = 0
     self.error_sum = 0.0
@@ -87,12 +97,13 @@ class RouteEvaluation:
     self.error_max = 0.0
     self.last_cross_track = 0.0
     self.progress = 0.0
-    self.next_goal = "A1"
+    self.next_goal = None
     self.measured_vx = 0.0
     self.target_vx = 0.0
     self.command_vx = 0.0
     self.foot_hits: dict[str, list[dict]] = {"outbound": [], "return": []}
-    self._seen: dict[str, set[str]] = {"outbound": set(), "return": set()}
+    skipped = {g["id"] for g in self.follower._goals()[:self.follower.goal_index]}
+    self._seen: dict[str, set[str]] = {"outbound": skipped, "return": set()}
     if self.record_metrics:
       self.output.mkdir(parents=True, exist_ok=True)
       (self.output / "route.json").write_text(json.dumps(self.route, indent=2) + "\n")
@@ -183,6 +194,7 @@ class RouteEvaluation:
       "status": status,
       "checkpoint": str(self.checkpoint),
       "route": str(self.route_path),
+      "start": self.start_id,
       "time_s": round(self.step_count * self.base.step_dt, 3),
       "falls": int(status == "fall"),
       "progress_fraction": round(self.progress, 4),
@@ -204,6 +216,26 @@ class RouteEvaluation:
   def reset_trial(self) -> None:
     self.finish("manual_reset")
     self.start_trial()
+
+
+def spawn_offset(route: dict, course: CourseMap, outbound, start_id: str
+                 ) -> tuple[float, dict[str, tuple[float, float]]]:
+  """Arc length of a waypoint on the outbound path, and a reset pose_range that
+  spawns the robot there, relative to the env origin at S, facing along the route."""
+  point = next((p for p in route["waypoints"] if p["id"] == start_id), None)
+  if point is None:
+    raise ValueError(f"Unknown waypoint {start_id!r}; choose from "
+                     f"{', '.join(p['id'] for p in route['waypoints'])}")
+  start_s = outbound.distance_to(np.array([point["x"], point["y"]]))
+  xy = outbound.point_at(start_s)
+  ahead = outbound.point_at(start_s + 0.3) - outbound.point_at(max(0.0, start_s - 0.3))
+  yaw = float(np.arctan2(ahead[1], ahead[0]))
+  # Highest ground under a 30 cm square, so neither foot spawns inside a step.
+  grid = np.stack(np.meshgrid(*[np.linspace(-0.15, 0.15, 7)] * 2), axis=-1).reshape(-1, 2)
+  ground = lambda c: float(course.heights_at(c + grid).max())  # noqa: E731
+  dx, dy = (float(v) for v in xy - COURSE_START_XY)
+  dz = ground(xy) - ground(COURSE_START_XY)
+  return start_s, {"x": (dx, dx), "y": (dy, dy), "z": (dz, dz), "yaw": (yaw, yaw)}
 
 
 class RouteViewer(ViserPlayViewer):
@@ -373,6 +405,23 @@ class NativeRouteViewer(NativeMujocoViewer):
     self.evaluator.reset_trial()
 
 
+def use_task_rewards(cfg, task: str) -> None:
+  """Score the course with a training task's rewards, plus the sensors they read.
+  Display only: the world, commands and policy inputs stay the course's."""
+  source = load_env_cfg(task, play=True)
+  cfg.rewards = {k: v for k, v in source.rewards.items() if k not in MAZE_ONLY_REWARDS}
+  have = {s.name for s in cfg.scene.sensors}
+  extra = tuple(s for s in source.scene.sensors if s.name not in have)
+  cfg.scene.sensors += extra
+  if any("beam" in s.name for s in extra):
+    # Beam-only rays see geom group 1, as in the Open/Maze worlds; the policy's
+    # scan and the foot-ground rays keep seeing the beams too.
+    cfg.scene.terrain.terrain_generator.sub_terrains["course"].beam_group = 1
+    for sensor in cfg.scene.sensors:
+      if sensor.name in {"terrain_scan", *FOOT_SENSOR_NAMES}:
+        sensor.include_geom_groups = (0, 1)
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
@@ -381,6 +430,14 @@ def main() -> None:
   parser.add_argument("--max-seconds", type=float, default=300.0)
   parser.add_argument("--output", type=Path)
   parser.add_argument("--no-log", action="store_true", help="Visualize without recording metrics or writing files")
+  parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu",
+                      help="Simulation and policy device (mujoco_warp is several times slower on cpu)")
+  parser.add_argument("--start", default="S", metavar="WAYPOINT",
+                      help="Spawn on this route waypoint, e.g. C2 or P8 (stair foot), facing along "
+                           "the route, and follow the route from there")
+  parser.add_argument("--task", choices=REWARD_TASKS, default=TASK,
+                      help="Show this training task's rewards (the course and policy are unchanged; "
+                           "the maze wall reward is left out)")
   args = parser.parse_args()
   if not args.checkpoint.is_file():
     parser.error(f"Checkpoint not found: {args.checkpoint}")
@@ -393,17 +450,29 @@ def main() -> None:
   print(f"Route: {outbound.length:.2f} m out, {returning.length:.2f} m back; "
         f"smoothed corners: {', '.join(smoothed) or 'none'}")
   cfg = load_env_cfg(TASK, play=True)
+  if args.task != TASK:
+    use_task_rewards(cfg, args.task)
+  start_s = 0.0
+  if args.start != "S":  # S keeps the task's own spawn, facing -x
+    try:
+      start_s, pose_range = spawn_offset(route, course, outbound, args.start)
+    except ValueError as error:
+      parser.error(str(error))
+    cfg.events["reset_base"].params["pose_range"] = pose_range
+    print(f"Spawning at {args.start}, {start_s:.2f} m along the outbound route")
   agent_cfg = load_rl_cfg(TASK)
-  env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device="cpu"),
+  dev = args.device
+  env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device=dev),
                            clip_actions=agent_cfg.clip_actions)
   try:
-    runner = load_runner_cls(TASK)(env, asdict(agent_cfg), device="cpu")
+    runner = load_runner_cls(TASK)(env, asdict(agent_cfg), device=dev)
     runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True,
-                map_location="cpu")
-    policy = runner.get_inference_policy(device="cpu")
+                map_location=dev)
+    policy = runner.get_inference_policy(device=dev)
     output = args.output or TRAINING / "logs" / "route_eval" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     evaluator = RouteEvaluation(env, policy, route, course, outbound, returning,
-                                output, args.max_seconds, record_metrics=not args.no_log)
+                                output, args.max_seconds, record_metrics=not args.no_log,
+                                start_id=args.start, start_s=start_s)
     evaluator.checkpoint = args.checkpoint.resolve()
     evaluator.route_path = args.route.resolve()
     try:

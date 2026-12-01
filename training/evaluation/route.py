@@ -105,6 +105,10 @@ class RoutePath:
   def length(self) -> float:
     return float(self.s[-1])
 
+  def distance_to(self, xy: np.ndarray) -> float:
+    """Arc length of the path point nearest xy."""
+    return float(self.s[np.argmin(np.linalg.norm(self.xy - xy, axis=1))])
+
   def point_at(self, distance: float) -> np.ndarray:
     distance = float(np.clip(distance, 0.0, self.length))
     return np.array([np.interp(distance, self.s, self.xy[:, axis]) for axis in (0, 1)])
@@ -187,18 +191,23 @@ class Command:
 class RouteFollower:
   """Pure-pursuit-style look-ahead commands in the robot's body frame."""
 
-  def __init__(self, route: dict, outbound: RoutePath, returning: RoutePath) -> None:
+  def __init__(self, route: dict, outbound: RoutePath, returning: RoutePath,
+               start_s: float = 0.0) -> None:
     self.route = route
     self.paths = {"outbound": outbound, "return": returning}
     self.radius = float(route["goal_radius_m"])
+    self.start_s = start_s
     self.reset()
 
   def reset(self) -> None:
+    """Start on the outbound path at start_s, skipping the goals before it."""
     self.phase = "outbound"
-    self.progress_s = 0.0
-    self.goal_index = 0
+    self.progress_s = self.start_s
+    self.goal_index = sum(self.paths["outbound"].goal_s[g["id"]] < self.start_s - 1e-6
+                          for g in self._goals())
     self.target_vx = 0.0
     self.filtered_vx: float | None = None
+    self.turn_sign = 0.0  # direction of the current turn on the spot, 0 when not turning
 
   def _goals(self) -> list[dict]:
     points = self.route["waypoints"]
@@ -238,6 +247,15 @@ class RouteFollower:
     target = path.point_at(min(self.progress_s + lookahead, path.goal_s[goal_id]))
     heading_error = math.atan2(math.sin(math.atan2(target[1] - cad_xy[1], target[0] - cad_xy[0]) - yaw),
                                math.cos(math.atan2(target[1] - cad_xy[1], target[0] - cad_xy[0]) - yaw))
+    # Turning on the spot: keep the first direction. With the target straight behind,
+    # the error wraps between +pi and -pi and would flip the turn from step to step.
+    if abs(heading_error) > 0.65:
+      if self.turn_sign == 0.0:
+        self.turn_sign = math.copysign(1.0, heading_error)
+      elif heading_error * self.turn_sign < -math.pi / 2:
+        heading_error += 2 * math.pi * self.turn_sign
+    else:
+      self.turn_sign = 0.0
     on_ramps = 6.1 <= cad_xy[0] <= 8.6
     speed = CRUISE_SPEED
     if near_door:

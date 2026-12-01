@@ -23,8 +23,17 @@ SCAN_LIFT = 2.0  # m; rays start this far above the pelvis
 TERRAIN_GROUPS = (0,)  # terrain geoms; robot visuals are group 2, robot collisions group 3
 FOOT_SENSOR_NAMES = ("left_foot_ground", "right_foot_ground")
 BEAM_SENSOR_NAMES = ("left_foot_beam", "right_foot_beam")
+BEAM_AHEAD_SENSOR_NAMES = ("left_foot_beam_ahead", "right_foot_beam_ahead")
 FOOT_PATCH_SIZE = (0.2, 0.08)  # m, along x across; covers the sole (foot site is at its center)
 FOOT_PATCH_RESOLUTION = 0.04  # m -> 6 x 3 rays
+# In front of each sole: from the toe (~0.10 m ahead of the foot site) to about
+# one long step ahead (0.42 m). 9 x 3 rays, 4 cm apart, so a 9 cm beam always hits.
+BEAM_AHEAD_SIZE = (0.32, 0.08)
+BEAM_AHEAD_FORWARD = 0.26
+STEP_AHEAD_SENSOR_NAMES = ("left_foot_step_ahead", "right_foot_step_ahead")
+# Ground in front of each sole, the same span as the beam patch (toe to 0.42 m).
+STEP_AHEAD_SIZE = BEAM_AHEAD_SIZE
+STEP_AHEAD_FORWARD = BEAM_AHEAD_FORWARD
 
 
 def grid_shape(size: tuple[float, float], resolution: float) -> tuple[int, int]:
@@ -97,4 +106,46 @@ def foot_beam_sensor_cfgs() -> tuple[RayCastSensorCfg, ...]:
       debug_vis=False,
     )
     for side, name in zip(("left", "right"), BEAM_SENSOR_NAMES, strict=True)
+  )
+
+
+def foot_beam_ahead_sensor_cfgs() -> tuple[RayCastSensorCfg, ...]:
+  """Ray patches just in front of each sole that see only step-over beams (geom
+  group 1). For rewards only: they tell a swing foot a beam is coming before it
+  is over it. Turn with the foot's yaw."""
+  return tuple(
+    RayCastSensorCfg(
+      name=name,
+      frame=ObjRef(type="site", name=f"{side}_foot", entity="robot"),
+      ray_alignment="yaw",
+      pattern=RaisedGridPatternCfg(
+        size=BEAM_AHEAD_SIZE, resolution=FOOT_PATCH_RESOLUTION, forward=BEAM_AHEAD_FORWARD, lift=0.5
+      ),
+      max_distance=3.0,
+      exclude_parent_body=True,
+      include_geom_groups=(1,),
+      debug_vis=False,
+    )
+    for side, name in zip(("left", "right"), BEAM_AHEAD_SENSOR_NAMES, strict=True)
+  )
+
+
+def foot_step_ahead_sensor_cfgs() -> tuple[RayCastSensorCfg, ...]:
+  """Ray patches just in front of each sole that see the terrain (geom group 0),
+  for rewards only: they tell a swing foot a step up (a stair riser, a sill) is
+  coming. Turn with the foot's yaw."""
+  return tuple(
+    RayCastSensorCfg(
+      name=name,
+      frame=ObjRef(type="site", name=f"{side}_foot", entity="robot"),
+      ray_alignment="yaw",
+      pattern=RaisedGridPatternCfg(
+        size=STEP_AHEAD_SIZE, resolution=FOOT_PATCH_RESOLUTION, forward=STEP_AHEAD_FORWARD, lift=0.5
+      ),
+      max_distance=3.0,
+      exclude_parent_body=True,
+      include_geom_groups=TERRAIN_GROUPS,
+      debug_vis=False,
+    )
+    for side, name in zip(("left", "right"), STEP_AHEAD_SENSOR_NAMES, strict=True)
   )
