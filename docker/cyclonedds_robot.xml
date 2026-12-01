@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CycloneDDS on the robot's wired network (192.168.123.x) only, where the G1's /lowstate and /lowcmd are.
+     The Jetson also has Wi-Fi; left to choose, DDS may pick it and never hear the robot.
+     If the Jetson's wired address isn't 192.168.123.164, change it here (ip -br addr shows it). -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface address="192.168.123.164"/>
+      </Interfaces>
+    </General>
+  </Domain>
+</CycloneDDS>
