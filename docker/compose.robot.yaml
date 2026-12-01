@@ -1,0 +1,31 @@
+name: humanoid
+# [NEW] The real G1 over an ethernet cable, from a Linux laptop. No NVIDIA GPU needed: on the first tests the laptop
+# runs only the walking controller, the status line and the operator console (teleop robot_test.launch.py).
+#
+#   G1_IFACE=enp5s0 docker compose -f docker/compose.robot.yaml up -d      # G1_IFACE: the cable's port, from `ip a`
+#
+# Differences from compose.linux.yaml: no GPU, ROS domain 0 (the robot's), discovery on the whole subnet instead of
+# this computer only, CycloneDDS (the robot's DDS) pinned to the ethernet port so it doesn't talk over Wi-Fi.
+services:
+  dev:
+    build: .
+    image: humanoid-dev
+    network_mode: host
+    ipc: host
+    volumes:
+      - ..:/workspaces/humanoid
+      - /tmp/.X11-unix:/tmp/.X11-unix # the console's window
+      - /dev/input:/dev/input # the PS4 controller
+      - /run/udev:/run/udev:ro
+    device_cgroup_rules:
+      - "c 13:* rmw"
+    environment:
+      ROS_DOMAIN_ID: "0"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+      RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
+      CYCLONEDDS_URI: '<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="${G1_IFACE:?set G1_IFACE to the ethernet port that goes to the robot (see ip a)}"/></Interfaces></General></Domain></CycloneDDS>'
+      DISPLAY: ${DISPLAY:-:0}
+      QT_X11_NO_MITSHM: "1"
+    working_dir: /workspaces/humanoid
+    stdin_open: true
+    tty: true
