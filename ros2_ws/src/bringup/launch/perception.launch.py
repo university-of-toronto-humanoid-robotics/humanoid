@@ -92,7 +92,10 @@ def generate_launch_description():
             # mid360.yaml saves every scan: it keeps them all in memory (about 190 MB a minute) and writes one big
             # .pcd at shutdown. Nothing of ours reads it, and on the Jetson the memory is shared with the GPU.
             # RViz is unaffected: it shows the live topics (/cloud_registered, /Laser_map, /path).
-            {'use_sim_time': use_sim_time, 'pcd_save.pcd_save_en': False},
+            # dense_publish_en: /cloud_registered (only watched in RViz/Foxglove, nothing of ours reads it) with every
+            # scan point (~6,600) instead of the downsampled ~650: a far clearer picture. FAST-LIO's matching is the
+            # same either way; it costs ~3 MB/s, only while something subscribes (on Wi-Fi, hide it in Foxglove).
+            {'use_sim_time': use_sim_time, 'pcd_save.pcd_save_en': False, 'publish.dense_publish_en': True},
         ],
     )
 
