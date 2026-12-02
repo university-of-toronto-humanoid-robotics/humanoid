@@ -9,7 +9,7 @@ import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
-from src.tasks.velocity.mdp.rewards import variable_posture
+from src.tasks.velocity.mdp.rewards import feet_gait, variable_posture
 
 from .actions import ARM_JOINTS, crouch_columns
 from . import worlds
@@ -25,7 +25,8 @@ _NO_GROUND = 1.0  # m; clearance reported when no ray under a foot hits anything
 
 
 def arm_pose_deviation(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-  """Squared shoulder and elbow displacement from the robot's default pose."""
+  """Squared displacement of the selected joints (shoulders and elbows, or the
+  hips in Open-Maze-HeightMap-v2) from the robot's default pose."""
   robot = env.scene[asset_cfg.name]
   joints = asset_cfg.joint_ids
   return torch.sum(
@@ -75,6 +76,30 @@ def feet_clearance_terrain(
   return cost
 
 
+SOLE_GEOMS = (r"left_foot\d+_collision", r"right_foot\d+_collision")  # capsules from heel to toe
+
+
+def sole_bottom_z(env: ManagerBasedRlEnv, asset_name: str = "robot") -> torch.Tensor:
+  """World z of the lowest point of each sole (left, right), over all of the
+  foot's collision capsules, so a pitched foot counts by its toe or heel. [B, 2]"""
+  robot = env.scene[asset_name]
+  cache = getattr(env, "_g1_sole_geoms", None)
+  if cache is None:
+    ids = [robot.find_geoms(pattern)[0] for pattern in SOLE_GEOMS]
+    assert ids[0] and len(ids[0]) == len(ids[1]), "foot collision capsules not found"
+    size = env.sim.mj_model.geom_size[robot.indexing.geom_ids[torch.tensor(ids)].cpu().numpy()]  # [2, G, 3]
+    size = torch.as_tensor(size, device=env.device, dtype=torch.float32)
+    cache = (torch.tensor(ids, device=env.device), size[..., 0], size[..., 1])  # ids, radius, half-length
+    env._g1_sole_geoms = cache
+  ids, radius, half = cache
+  pos = robot.data.geom_pos_w[:, ids]  # [B, 2, G, 3]
+  quat = robot.data.geom_quat_w[:, ids]
+  # z of each capsule's axis (its local z): w^2 - x^2 - y^2 + z^2 term of the rotation matrix.
+  w, x, y, z = quat.unbind(-1)
+  axis_z = (w * w - x * x - y * y + z * z).abs()
+  return (pos[..., 2] - axis_z * half - radius).amin(dim=-1)
+
+
 def feet_clearance_over_beams(
   env: ManagerBasedRlEnv,
   sensor_names: tuple[str, ...],
@@ -82,15 +107,17 @@ def feet_clearance_over_beams(
   contact_sensor_name: str,
   contact_cost: float,
   asset_cfg: SceneEntityCfg,
+  sole: bool = False,
 ) -> torch.Tensor:
   """Penalize low moving feet and foot contact over step-over beams only.
 
   Beam-only ray patches distinguish the beams from ramps, stairs, and floor.
   The term is zero where no beam lies under the sole; the policy still receives
-  its usual terrain clearance reward everywhere else.
+  its usual terrain clearance reward everywhere else. With `sole`, the height
+  is that of the sole's lowest point (toe or heel) instead of the foot site.
   """
   robot = env.scene[asset_cfg.name]
-  foot_z = robot.data.site_pos_w[:, asset_cfg.site_ids, 2]
+  foot_z = sole_bottom_z(env, asset_cfg.name) if sole else robot.data.site_pos_w[:, asset_cfg.site_ids, 2]
   speed = torch.norm(robot.data.site_lin_vel_w[:, asset_cfg.site_ids, :2], dim=-1)
   contact: ContactSensor = env.scene[contact_sensor_name]
   assert contact.data.found is not None
@@ -106,6 +133,128 @@ def feet_clearance_over_beams(
       torch.where(over_beam, shortfall * speed[:, foot] + contact_cost * contact.data.found[:, foot].float(), 0.0)
     )
   return torch.stack(costs, dim=1).sum(dim=1)
+
+
+def _beam_top(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
+  """Highest beam top (world z) each beam-only ray patch sees; -inf if none. [B, F]"""
+  out = []
+  for name in sensor_names:
+    data = env.scene[name].data
+    out.append(torch.where(data.distances >= 0, data.hit_pos_w[..., 2], -torch.inf).amax(dim=1))
+  return torch.stack(out, dim=1)
+
+
+def _moving(env: ManagerBasedRlEnv, command_name: str, command_threshold: float) -> torch.Tensor:
+  """1 where the robot is told to move (|v_xy| + |w_z| above the threshold). [B]"""
+  command = env.command_manager.get_command(command_name)
+  return (torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2]) > command_threshold).float()
+
+
+def _step_top(
+  env: ManagerBasedRlEnv, sensor_names: tuple[str, ...], patch_shape: tuple[int, int], edge_height: float
+) -> torch.Tensor:
+  """Ground height (world z) just past the first step up in each patch: going
+  forward along each row of rays, the first rise of more than `edge_height`
+  between neighbours. Only the first, so a stair asks for one riser at a time.
+  -inf where there is none. Slopes have no such rise (15 deg: ~1 cm between
+  points 4 cm apart), so ramps never count. [B, F]"""
+  rows, cols = patch_shape
+  out = []
+  for name in sensor_names:
+    data = env.scene[name].data
+    # A ray that hits nothing (or starts inside a wall) reads as a deep drop.
+    z = torch.where(data.distances >= 0, data.hit_pos_w[..., 2], data.pos_w[:, 2:3] - 3.0)
+    grid = z.view(-1, rows, cols)  # columns go forward
+    up = grid[:, :, 1:] - grid[:, :, :-1] > edge_height
+    first = up.float().argmax(dim=2, keepdim=True)  # first rise in each row
+    after = torch.gather(grid, 2, first + 1).squeeze(2)  # [B, rows]
+    out.append(torch.where(up.any(dim=2), after, -torch.inf).amax(dim=1))
+  return torch.stack(out, dim=1)
+
+
+def track_linear_velocity_xy(env: ManagerBasedRlEnv, std: float, command_name: str,
+                             asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+  """Unitree's track_linear_velocity without its vertical-speed error.
+
+  Theirs adds 2 vz² to the error, which on stairs pays less for climbing at the
+  commanded speed (0.4 m/s up 20/24 cm steps: exp(-0.22/0.25) = 0.41) than for
+  standing at the bottom (exp(-0.16/0.25) = 0.53).
+  """
+  command = env.command_manager.get_command(command_name)
+  error = torch.sum(torch.square(command[:, :2] - env.scene[asset_cfg.name].data.root_link_lin_vel_b[:, :2]), dim=1)
+  return torch.exp(-error / std**2)
+
+
+def feet_clearance_lookahead(
+  env: ManagerBasedRlEnv,
+  target_height: float,
+  sensor_names: tuple[str, ...],
+  beam_ahead_sensor_names: tuple[str, ...],
+  beam_margin: float,
+  command_name: str,
+  step_ahead_sensor_names: tuple[str, ...] = (),
+  step_patch_shape: tuple[int, int] = (0, 0),
+  step_margin: float = 0.0,
+  edge_height: float = 0.05,
+  command_threshold: float = 0.1,
+  sole: bool = False,
+  asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+  """feet_clearance_terrain, with the target raised in front of beams and steps up.
+
+  While the patch in front of a foot sees a beam, that foot's target height
+  (above the ground under it) becomes `beam_margin` above the beam top, if that
+  is more than `target_height`. Without it the usual 10 cm swing peaks at about
+  the beam's own height, and the toe catches it. Over the beam the ground under
+  the foot is the beam, so the normal target applies from its top.
+
+  Steps up work the same way with the ground patch in front of the sole: where it
+  has a step edge, the target is `step_margin` above the highest ground it sees
+  (a 20 cm riser asks for a 28 cm swing instead of 10 cm into the riser). Steps
+  down and ramps keep the normal target.
+
+  With `sole`, both raised targets (beam and step) are for the sole's lowest
+  point (toe or heel) instead of the foot site: they rise by however far that
+  point hangs below the site. The normal target stays at the site.
+  """
+  asset = env.scene[asset_cfg.name]
+  clearance = foot_clearance(env, sensor_names)  # [B, F]
+  foot_z = torch.stack([env.scene[name].data.pos_w[:, 2] for name in sensor_names], dim=1)
+  ground_z = foot_z - clearance
+  needed = _beam_top(env, beam_ahead_sensor_names) + beam_margin - ground_z  # -inf: no beam ahead
+  if step_ahead_sensor_names:
+    rise = _step_top(env, step_ahead_sensor_names, step_patch_shape, edge_height) - ground_z
+    step_needed = torch.where(rise > edge_height, rise + step_margin, -torch.inf)
+    needed = torch.maximum(needed, step_needed)
+  if sole:  # raised targets are for the toe or heel: add how far it hangs below the site
+    needed = needed + asset.data.site_pos_w[:, asset_cfg.site_ids, 2] - sole_bottom_z(env, asset_cfg.name)
+  target = needed.clamp(min=target_height)
+  speed = torch.norm(asset.data.site_lin_vel_w[:, asset_cfg.site_ids, :2], dim=-1)  # [B, F]
+  cost = torch.sum(torch.abs(clearance - target) * speed, dim=1)
+  return cost * _moving(env, command_name, command_threshold)
+
+
+def feet_gait_free_near_beams(
+  env: ManagerBasedRlEnv,
+  beam_sensor_names: tuple[str, ...],
+  period: float,
+  offset: list[float],
+  threshold: float,
+  command_threshold: float,
+  command_name: str,
+  sensor_name: str,
+) -> torch.Tensor:
+  """Unitree's feet_gait, not judged while either foot has a beam under or ahead of it.
+
+  Stepping over a 9 cm beam with a 20 cm foot takes a ~0.3 m step, but the gait
+  clock's 0.6 s period at 0.4 m/s gives 0.24 m steps. Near a beam the clock no
+  longer holds the feet to its rhythm, so a longer swing (or a shorter step to
+  line up) costs nothing. The term then pays its full value, as if in time, so
+  that approaching a beam is not a loss.
+  """
+  reward = feet_gait(env, period, offset, threshold, command_threshold, command_name, sensor_name)
+  near_beam = torch.isfinite(_beam_top(env, beam_sensor_names)).any(dim=1)
+  return torch.where(near_beam, _moving(env, command_name, command_threshold), reward)
 
 
 def maze_wall_proximity(

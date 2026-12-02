@@ -28,7 +28,7 @@ _PLAY_ARGV = sys.argv.copy()
 
 if "--terrain-level" in sys.argv:
   task = sys.argv[1].removesuffix("-Crouch") if len(sys.argv) > 1 else ""
-  if task not in {"G1-Open-HeightMap", "G1-Open-Maze-HeightMap", "Open", "Ramp", "Stairs"}:
+  if task not in {"G1-Open-HeightMap", "G1-Open-HeightMap-v2", "G1-Open-Maze-HeightMap", "G1-Open-Maze-HeightMap-v2", "Open", "Ramp", "Stairs"}:
     raise SystemExit("--terrain-level is supported for Open, Ramp, Stairs, and G1-Open-*-HeightMap")
   index = sys.argv.index("--terrain-level")
   if index + 1 >= len(sys.argv):
