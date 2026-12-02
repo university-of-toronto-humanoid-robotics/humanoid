@@ -36,7 +36,9 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2 \
 RUN pip install --break-system-packages --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.14.1 \
     && pip install --break-system-packages --no-cache-dir "${CUPY}==13.6.0" simple-parsing==0.1.9
 ENV CUDA_PATH=/usr/local/cuda
-ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/cuda/targets/aarch64-linux/lib
+# JetPack's CUDA (/usr/local/cuda) and its GPU driver library libcuda (/usr/lib/aarch64-linux-gnu/tegra, a Jetson-only
+# folder), both mounted from the Jetson by the NVIDIA runtime.
+ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/cuda/targets/aarch64-linux/lib:/usr/lib/aarch64-linux-gnu/tegra
 
 # The G1 speaks CycloneDDS on domain 0 (compose.robot.yaml sets both).
 RUN echo "source /opt/ros/jazzy/setup.bash" >> /root/.bashrc \

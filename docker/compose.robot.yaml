@@ -1,5 +1,5 @@
 name: humanoid-robot
-# On the G1's Jetson. See Dockerfile.robot for building, and docs/robot_test_day.md for the whole procedure.
+# On the G1's Jetson. See Dockerfile.robot for building, and docs/robot.md for the whole procedure.
 #   docker compose -f compose.robot.yaml build      # once (CUPY=cupy-cuda11x on JetPack 5, see Dockerfile.robot)
 #   docker compose -f compose.robot.yaml up -d      # start the container
 #   docker compose -f compose.robot.yaml exec robot bash    # a shell in it (one per tmux window)
