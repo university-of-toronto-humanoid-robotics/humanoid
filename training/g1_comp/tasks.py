@@ -59,14 +59,19 @@ from .env_cfgs import g1_rough_heightmap_env_cfg, g1_rough_heightmap_ppo_runner_
 from .map_noise import MapNoiseCfg
 from .scan import terrain_heights, terrain_heights_clean
 from .sensors import (
+  BEAM_AHEAD_SENSOR_NAMES,
   BEAM_SENSOR_NAMES,
   FOOT_PATCH_RESOLUTION,
   FOOT_PATCH_SIZE,
   FOOT_SENSOR_NAMES,
   SCAN_RESOLUTION,
   SCAN_SIZE,
+  STEP_AHEAD_SENSOR_NAMES,
+  STEP_AHEAD_SIZE,
   foot_ground_sensor_cfgs,
+  foot_beam_ahead_sensor_cfgs,
   foot_beam_sensor_cfgs,
+  foot_step_ahead_sensor_cfgs,
   grid_shape,
   terrain_scan_cfg,
 )
@@ -85,6 +90,28 @@ LANE_SPEEDS = dict(lin_vel_x=(-0.2, 0.8), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-1.0
 LANE_SHARE = 0.9  # lanes: share of robots told to walk along the lane (the rest: any heading)
 START_LEVEL = 1  # hardest terrain row a robot may start on (rows 0-9); they earn the rest
 OPEN_HEIGHTMAP_ARM_POSE_WEIGHT = -0.5  # keep shoulders and elbows near their default pose
+# v2 tasks: with a beam just ahead, the swing foot's clearance
+# target becomes this far above the beam top (sole height, from the foot site).
+BEAM_LOOKAHEAD_MARGIN = 0.08
+HIP_POSE_WEIGHT = -0.5  # v2: keep hip yaw and roll near their default pose
+STEP_LOOKAHEAD_MARGIN = 0.08  # v2: swing-foot target this far above a step up ahead
+V2_ORIENTATION_WEIGHT = -5.0  # v2: torso tilt penalty (Unitree: -1)
+# v2: beam_lift, the sole's lowest point short of 8 cm over a beam (m) x foot speed (m/s).
+# Under model_16699 it is -0.43/s on level-8 beam lanes (~10% of linear tracking
+# there) and -0.02/s averaged over the training world; it falls to 0 as the feet clear.
+V2_BEAM_LIFT_WEIGHT = -40.0
+# v2: per foot standing on a step edge (G1-Comp tasks: -0.2). Under model_16699, 8%
+# of planted-foot time on level-8 stairs is on an edge; at -1 that is -0.11/s there
+# and -0.13/s over the training world (edges by beams and sills count too), about
+# the size of the arm pose and torso tilt terms.
+V2_EDGE_WEIGHT = 0.0 #-1.0 - seems to prioritize standing before stairs for foot placement on flat ground
+V2_TRACKING_STD = 0.35  # v2: velocity tracking width, m/s (Unitree: 0.5); standing at 0.4 m/s pays 27%, not 53%
+# Open-HeightMap-v2: lane columns of each kind, of 11 (Open: 6 mixed, 3 stairs, 2 ramps).
+V2_OPEN_LANE_COLUMNS = {"mixed": 4, "stairs": 5, "ramps": 2}
+# Open-HeightMap-v2: share of big heading changes (> 37 deg) met by turning on the spot,
+# then walking, as the course route follower does (also its yaw gain). About a fifth
+# of lane commands start with such a change: ~2 s turns, ~6% of the time.
+V2_TURN_IN_PLACE_PROB = 0.5
 
 # --- Height map and rewards (as in the G1-Comp-* tasks; see training/README.md) ----
 # The height map reads terrain height relative to the feet (scan.py): 0 on flat
@@ -488,6 +515,112 @@ def open_maze_heightmap_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 def open_maze_heightmap_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   cfg = open_heightmap_ppo_runner_cfg()
   cfg.experiment_name = "g1_open_maze_heightmap"
+  return cfg
+
+
+def _v2_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+  """The v2 reward changes for the Open and Maze height-map tasks (inputs unchanged).
+
+  - Look-ahead (rays in front of each sole, rewards only): the swing foot's
+    clearance target rises in front of step-over beams and steps up, and the gait
+    clock lets go while a beam is near.
+  - Hips, wrists: penalize hip yaw/roll and wrist joints away from the default
+    pose. The maze policies drift to ~1 rad toes-out and ~0.9 rad bent wrists,
+    which Unitree's posture reward no longer notices.
+  - A steadier torso: body orientation weight -1 -> V2_ORIENTATION_WEIGHT.
+  - Velocity tracking ignores vertical speed, so climbing stairs isn't paid less
+    than standing in front of them, and is narrower (V2_TRACKING_STD), so
+    stopping at a riser or drop while told to walk pays little.
+  - Beam clearance and the raised look-ahead targets (beams and steps) are for
+    the sole's lowest point (toe or heel), not the foot site, and the beam lift
+    part gets its own term (beam_lift).
+  - Footholds: foot_on_edge penalizes a planted foot partly over a tread edge or
+    against a riser.
+  """
+  assert cfg.scene.sensors is not None
+  cfg.scene.sensors += foot_beam_ahead_sensor_cfgs() + foot_step_ahead_sensor_cfgs()
+  clearance = cfg.rewards["foot_clearance"]
+  clearance.func = mdp.feet_clearance_lookahead
+  clearance.params = {
+    **clearance.params,
+    "beam_ahead_sensor_names": BEAM_AHEAD_SENSOR_NAMES,
+    "beam_margin": BEAM_LOOKAHEAD_MARGIN,
+    "step_ahead_sensor_names": STEP_AHEAD_SENSOR_NAMES,
+    "step_patch_shape": grid_shape(STEP_AHEAD_SIZE, FOOT_PATCH_RESOLUTION),
+    "step_margin": STEP_LOOKAHEAD_MARGIN,
+    "edge_height": EDGE_HEIGHT,
+    "sole": True,
+  }
+  beams = cfg.rewards["beam_clearance"]
+  beams.params = {**beams.params, "sole": True, "target_height": BEAM_LOOKAHEAD_MARGIN}
+  # The same shortfall without the contact cost, weighted on its own: in
+  # beam_clearance the contact cost is ~98% of the term and the lift ~1%.
+  cfg.rewards["beam_lift"] = RewardTermCfg(
+    func=mdp.feet_clearance_over_beams,
+    weight=V2_BEAM_LIFT_WEIGHT,
+    params={**beams.params, "contact_cost": 0.0, "asset_cfg": SceneEntityCfg("robot", site_names=FOOT_SITES)},
+  )
+  # Stairs: a foot standing with part of its sole over a tread edge or against a
+  # riser (as in the G1-Comp tasks, which the Open height-map tasks didn't have).
+  cfg.rewards["foot_on_edge"] = RewardTermCfg(
+    func=mdp.foot_on_edge,
+    weight=V2_EDGE_WEIGHT,
+    params={
+      "sensor_names": FOOT_SENSOR_NAMES,
+      "patch_shape": grid_shape(FOOT_PATCH_SIZE, FOOT_PATCH_RESOLUTION),
+      "contact_sensor_name": "feet_ground_contact",
+      "edge_height": EDGE_HEIGHT,
+    },
+  )
+  gait = cfg.rewards["foot_gait"]
+  gait.func = mdp.feet_gait_free_near_beams
+  gait.params = {**gait.params, "beam_sensor_names": BEAM_SENSOR_NAMES + BEAM_AHEAD_SENSOR_NAMES}
+  cfg.rewards["hip_pose"] = RewardTermCfg(
+    func=mdp.arm_pose_deviation,
+    weight=HIP_POSE_WEIGHT,
+    params={"asset_cfg": SceneEntityCfg("robot", joint_names=(r".*_hip_yaw_joint", r".*_hip_roll_joint"))},
+  )
+  cfg.rewards["arm_pose"].params = {"asset_cfg": SceneEntityCfg(
+    "robot", joint_names=(r".*_shoulder_.*", r".*_elbow_joint", r".*_wrist_.*")
+  )}
+  cfg.rewards["body_orientation_l2"].weight = V2_ORIENTATION_WEIGHT
+  cfg.rewards["track_linear_velocity"].func = mdp.track_linear_velocity_xy
+  cfg.rewards["track_linear_velocity"].params["std"] = V2_TRACKING_STD
+
+
+def open_heightmap_v2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Open lanes (stairs, course ramps, straight/diagonal/V beams, sills) with the v2
+  rewards, more all-stairs lanes (V2_OPEN_LANE_COLUMNS), and turns on the spot
+  (V2_TURN_IN_PLACE_PROB)."""
+  cfg = open_heightmap_env_cfg(play=play)
+  _v2_rewards(cfg)
+  assert cfg.scene.terrain is not None and cfg.scene.terrain.terrain_generator is not None
+  lanes_by_kind = cfg.scene.terrain.terrain_generator.sub_terrains
+  for kind, columns in V2_OPEN_LANE_COLUMNS.items():
+    # mjlab normalizes in place (so it must be a float); with 11 columns these are column counts.
+    lanes_by_kind[kind].proportion = float(columns)
+  twist = cfg.commands["twist"]
+  assert isinstance(twist, lanes.LaneVelocityCommandCfg)
+  twist.turn_in_place_prob = V2_TURN_IN_PLACE_PROB
+  return cfg
+
+
+def open_heightmap_v2_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  cfg = open_heightmap_ppo_runner_cfg()
+  cfg.experiment_name = "g1_open_heightmap_v2"
+  return cfg
+
+
+def open_maze_heightmap_v2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """The maze with the v2 rewards; same inputs and actions as Open-Maze-HeightMap."""
+  cfg = open_maze_heightmap_env_cfg(play=play)
+  _v2_rewards(cfg)
+  return cfg
+
+
+def open_maze_heightmap_v2_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  cfg = open_heightmap_ppo_runner_cfg()
+  cfg.experiment_name = "g1_open_maze_heightmap_v2"
   return cfg
 
 

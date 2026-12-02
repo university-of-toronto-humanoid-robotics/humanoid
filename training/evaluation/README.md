@@ -41,6 +41,8 @@ has the same policy observation and action layout.
 | `--max-seconds N` | Simulated-time limit; defaults to 300 seconds. |
 | `--output DIR` | Results directory; defaults to `logs/route_eval/<timestamp>/`. |
 | `--no-log` | Visualize without saving evaluation files. |
+| `--start ID` | Spawn on this route waypoint (e.g. `C2`, or `P8` at the stair foot), facing along the route, and follow it from there. Defaults to `S`. |
+| `--device DEV` | Simulation and policy device; defaults to `cuda:0` when available. On `cpu`, mujoco_warp runs several times slower than real time. |
 
 With logging enabled, the evaluator saves step-by-step CSV data, a JSON trial
 summary, and a copy of the route. The route waypoints can be edited in

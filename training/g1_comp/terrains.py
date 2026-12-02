@@ -137,6 +137,8 @@ class CompetitionCourseTerrainCfg(SubTerrainCfg):
   course_xml: Path = COURSE_DIR / "course.xml"
   heightmap: Path = COURSE_DIR / "course_heightmap.npz"
   num_spawns: int = 400
+  beam_group: int = 0
+  """Geom group of the step-over beams (1 for the Open/Maze height-map tasks' beam-only rays)."""
   size: tuple[float, float] = (
     COURSE_CROP[0][1] - COURSE_CROP[0][0] + 2 * COURSE_MARGIN,
     COURSE_CROP[1][1] - COURSE_CROP[1][0] + 2 * COURSE_MARGIN,
@@ -170,6 +172,8 @@ class CompetitionCourseTerrainCfg(SubTerrainCfg):
         geom = body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=list(g.size), pos=pos + off,
                              quat=list(g.quat))
         top = pos[2] + g.size[2]
+      if g.name.startswith("beam"):
+        geom.group = self.beam_group
       geometries.append(TerrainGeometry(geom=geom, color=_color(top)))
 
     spawns = course_spawn_points(self.heightmap, self.num_spawns, rng) + off

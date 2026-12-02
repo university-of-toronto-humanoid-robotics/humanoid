@@ -104,6 +104,58 @@ within 12 cm of a wall or door leaf after a 12 cm body allowance. The
 penalty is zero beyond that margin. It also retains Open's general foot-clearance,
 beam-clearance and arm-pose rewards.
 
+`G1-Open-HeightMap-v2` and `G1-Open-Maze-HeightMap-v2` are the Open lanes and
+the maze with the same reward changes (same inputs and actions, so checkpoints
+load in all four; runs save under `logs/rsl_rl/g1_open_heightmap_v2/` and
+`logs/rsl_rl/g1_open_maze_heightmap_v2/`). Only the Open lanes have stairs,
+the course's ramp layouts, and diagonal and V beams; the maze has none of them.
+
+- Look-ahead: ray patches in front of each sole (from the toe to 0.42 m ahead)
+  raise that foot's clearance target from 10 cm to 8 cm above what is coming.
+  A beam-only patch looks for beams. A ground patch looks for the first step
+  up (more than 5 cm between neighbouring rays, so ramps never count): a
+  20.3 cm riser asks for a 28 cm swing, one riser at a time.
+- While either foot has a beam under or ahead of it, the gait reward pays its
+  full value instead of holding the feet to the 0.6 s clock. Stepping over a
+  9 cm beam with a 20 cm foot takes a step of about 0.3 m, longer than the
+  clock allows at lane speeds.
+- Hip yaw and roll, and the wrists (added to `arm_pose`), are penalized for
+  moving away from the default pose (weight −0.5, squared). Maze policies drift
+  to about 1 rad toes-out with splayed hips and bent wrists, which catch on
+  doorways. Unitree's posture reward no longer notices: it is
+  `exp(−mean error)` over all 29 joints, and the loose wrists alone keep it near 0.
+- Torso tilt (`body_orientation_l2`) weight −1 → −5; at −1 it was too small
+  next to velocity tracking to change anything.
+- Beam clearance is measured at the lowest point of the sole's collision
+  capsules (toe or heel), not the mid-foot site, which a pitched foot hid by
+  about 3.5 cm: the look-ahead and `beam_clearance` ask for that point to be
+  8 cm above the beam top, and the step look-ahead 8 cm above the next tread. In `beam_clearance` the foot-contact cost was 98% of
+  the term, so the lift part (shortfall × foot speed) is also its own term,
+  `beam_lift` (weight −40): about −0.4/s on course-height beam lanes, a tenth of
+  the tracking reward there, and 0 once the feet clear.
+- `foot_on_edge` (from the G1-Comp tasks, weight −0.2 there) is off (weight 0).
+  At −1 policies stopped at the foot of the stairs: on 24 cm treads the 20 cm
+  sole patch only misses both edges within about ±2 cm of the tread centre, so
+  even good climbers paid it ~15% of the time on stairs, and standing on flat
+  ground was the cheapest way out.
+- Velocity tracking counts only forward and sideways speed. Unitree's version
+  also penalizes vertical speed, so on course stairs at 0.4 m/s climbing
+  scored 0.41 and standing at the bottom 0.53, and fine-tuned policies learned
+  to mark time in front of the first riser. It is also narrower (std 0.5 → 0.35
+  m/s): standing still when told to walk at 0.4 m/s pays 27% instead of 53%,
+  while walking 0.1 m/s too slowly still pays 92%.
+- `G1-Open-HeightMap-v2` has 5 of its 11 lane columns all stairs (Open: 3),
+  4 mixed (Open: 6) and 2 all ramps, for more practice at course-height risers.
+- In `G1-Open-HeightMap-v2`, half the commands that turn a lane robot more than
+  37° make it turn on the spot first and walk once it faces the new heading
+  (yaw rate 2 × heading error, up to 1 rad/s), as the course route follower does:
+  about 6% of the time, including on stair landings. Before, robots always
+  walked while turning, and on the course's top landing (E) policies slid
+  backwards into the wall while turning on the spot.
+
+The look-ahead patches feed rewards only; the policy still sees beams and
+steps in its height scan.
+
 The policy layout is the same as `G1-Open-HeightMap` (791 actor inputs, 806 critic
 inputs, 29 actions), so its checkpoints can be loaded directly for inspection or
 fine-tuning. In either Colab notebook, select `G1-Open-Maze-HeightMap` as the task;
@@ -277,7 +329,7 @@ A task is the world the robot is put in: the terrain, the commands it gets, and 
 | `Flat` | Flat ground. The robot still gets its height map (it reads flat) | **The base model.** Learns to walk, turn, stop and follow commands. Train this first; everything else starts from it with `--from` |
 | `Ramp` | Walled lanes filled with the course's ramp tiles (0.61 m squares): as a "hill" (up, down, up, down) or each tile facing its own way. From 4° on the easiest row to 17° on the hardest (course: 15°) | Fine-tune on ramps only, to see what ramps need |
 | `Stairs` | Narrow walled lanes (0.77 to 1.5 m) with stairs up to a landing and down again. From 2 steps of 6 cm on 34 cm treads to 5 steps of 21.5 cm on 24 cm treads (course: 5 × 20.3 cm on 24 cm) | Fine-tune on stairs only, up and down |
-| `Open` | Endless lanes with every part of the course in random order: ramps, stairs, step-over beams (straight, diagonal, V), the door sill and door posts. Lanes 0.77 to 2.44 m wide. A quarter of the lanes are all stairs, a quarter all ramps | **The generalist.** One model for the whole course; fine-tune the base here |
+| `Open` | Endless lanes with every part of the course in random order: ramps, stairs, step-over beams (straight, diagonal, V), the door sill and door posts. Lanes 0.77 to 2.44 m wide. Of the 11 lane columns, 3 are all stairs and 2 all ramps | **The generalist.** One model for the whole course; fine-tune the base here |
 | `Rough` | Open fields of realistic rough ground: bumps up to 4 cm, rolling ground, slopes up to 14°, curbs up to 8 cm | Robustness to floors that aren't perfectly flat |
 | `VeryRough` | Open fields much rougher than anything expected: 12 cm bumps, 27° slopes, 20 cm waves and steps, scattered blocks | Stress test; optional extra robustness |
 | `Competition` | The competition course itself, from the organizers' CAD. Robots start anywhere along it | The last fine-tune, and the place to test |
