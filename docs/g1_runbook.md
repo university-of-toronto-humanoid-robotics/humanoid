@@ -143,10 +143,14 @@ mkdir -p ~/.config/terminator && cat > ~/.config/terminator/g1_config <<'EOF'
 [plugins]
 EOF
 ```
-Open it with: `terminator -g ~/.config/terminator/g1_config -l g1`. T2-T6 show "waiting for the container" until
-step 3 below, then turn into `root@...` container shells by themselves. The layout file parses, but hasn't been
-opened on screen yet. If it misbehaves, split by hand: **Ctrl+Shift+O** (above/below), **Ctrl+Shift+E** (side by
-side), and type `g1sh` in each new terminal.
+Open it with: `terminator -u -g ~/.config/terminator/g1_config -l g1`. T2-T6 show "waiting for the container"
+until step 3 below, then turn into `root@...` container shells by themselves. Tested 2026-12-01 without the robot.
+- **`-u` is needed** if a Terminator window is already open. Without it, the command hands the request to the open
+  Terminator, which doesn't know this layout, and nothing appears.
+- Starting it from **VS Code's terminal** (VS Code installed as a snap) can fail with `symbol lookup error ...
+  libpthread`. Start it from a normal terminal or the app launcher instead.
+- To split by hand instead: **Ctrl+Shift+O** (above/below), **Ctrl+Shift+E** (side by side), and type `g1sh` in
+  each new terminal.
 
 ## 1.1 The terminals
 
@@ -175,7 +179,7 @@ ping -c 2 192.168.123.120                     # LiDAR: must answer
 
 **2. Open the terminals** `[LAPTOP]` T1 (skip if Terminator is already open with the layout):
 ```bash
-terminator -g ~/.config/terminator/g1_config -l g1 &
+terminator -u -g ~/.config/terminator/g1_config -l g1 &
 ```
 
 **3. Start the container on the robot's network** `[LAPTOP]` T1:
