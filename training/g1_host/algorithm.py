@@ -44,7 +44,7 @@ class MultiCriticActorCritic(nn.Module):
 
   def distribution(self, obs: torch.Tensor) -> Normal:
     mean = self.actor(obs)
-    return Normal(mean, mean * 0.0 + self.std)
+    return Normal(mean, mean * 0.0 + self.std.clamp(min=1e-4))
 
   def act_inference(self, obs: torch.Tensor) -> torch.Tensor:
     return self.actor(obs)
@@ -189,6 +189,7 @@ class HostPPO:
       loss.backward()
       nn.utils.clip_grad_norm_(self.model.parameters(), self.max_grad_norm)
       self.optimizer.step()
+      self.model.std.data.clamp_(min=1e-4)
 
       with torch.no_grad():
         smooth = torch.norm(mu - self.model.act_inference(next_obs), dim=-1).mean()

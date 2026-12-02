@@ -382,15 +382,15 @@ joints at 0. On the real G1, the paper used β = 0.3 and raised Kp to 200 for th
 
 | File | Contents |
 |---|---|
-| [`params.py`](params.py) | HoST's values and the added settings, with sources |
-| [`tasks.py`](tasks.py) | the 9 tasks: starts, rewards and randomization |
-| [`mdp.py`](mdp.py) | observations, reward formulas and early episode endings |
-| [`events.py`](events.py) | starting poses, motor randomization and curriculum |
-| [`actions.py`](actions.py) | joint targets, upward pull and settling |
-| [`terrains.py`](terrains.py) | platforms, walls, slopes, ramps and stairs |
-| [`robot.py`](robot.py) | G1 joints, motors and collision shapes |
-| [`algorithm.py`](algorithm.py) | PPO with four critics and L2C2 |
-| [`runner.py`](runner.py) | training loop, logging, saved models and ONNX export |
-| [`scripts/`](scripts) | training, viewing, testing, code checks and a speed benchmark (its memory figure and recommended robot count leave out the simulator's memory) |
-| [`colab/`](colab) | Colab notebook |
-| [`cluster/`](cluster) | Killarney setup and job scripts |
+| `params.py` | every number, with its source |
+| `robot.py` | the G1 for standing up (contacts, actuators, joints) |
+| `terrains.py` | platform, wall, slope/ramp, stairs tiles and the worlds |
+| `actions.py` | HoST's action, the pulling force, the settling phase |
+| `mdp.py` | heights, observation, every reward, terminations |
+| `events.py` | postures and resets, actuator randomization, the curriculum |
+| `tasks.py` | the 9 tasks |
+| `algorithm.py` | multi-critic PPO with L2C2 (port of HoST's rsl_rl) |
+| `runner.py` | what train/play use: reward groups, logging, checkpoints, ONNX export |
+| `scripts/` | train, play, eval (+ gallery, videos), check, check_ppo, bench |
+| `colab/` | the Colab notebook: install, START, CONTINUE, test |
+| `cluster/` | Nibi / Slurm: setup, smoke test, training array, collect |

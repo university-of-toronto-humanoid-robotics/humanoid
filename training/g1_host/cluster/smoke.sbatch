@@ -1,14 +1,16 @@
 #!/bin/bash
 # A quick test on one H100 before the real runs (~10 min). From the repo in $SCRATCH:
 #
-#   sbatch --account=aip-<PI> training/g1_host/cluster/smoke.sbatch
+#   sbatch --account=def-<PI> training/g1_host/cluster/smoke.sbatch
+#   # Faster queue on Nibi using a MIG slice (optional):
+#   sbatch --account=def-<PI> --gpus=h100_3g.40gb:1 training/g1_host/cluster/smoke.sbatch
 #
 # Checks that the GPU, the Python environment and our code work, and that a short
 # training run writes a checkpoint. The last line of host-smoke-<jobid>.out is
 # "SMOKE PASS" or "SMOKE FAIL: <which step>". The first run also compiles the GPU
 # kernels once, so the training jobs start faster.
 #SBATCH --job-name=host-smoke
-#SBATCH --gres=gpu:h100:1
+#SBATCH --gpus=h100:1
 #SBATCH --cpus-per-task=6
 #SBATCH --mem=64G
 #SBATCH --time=0:30:00
