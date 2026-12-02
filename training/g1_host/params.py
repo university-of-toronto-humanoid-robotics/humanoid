@@ -12,7 +12,7 @@ back to it is one edit. File names in the comments are HoST's:
   ppo.py       rsl_rl/rsl_rl/algorithms/ppo.py
   storage.py   rsl_rl/rsl_rl/storage/rollout_storage.py
 
-PORTING.md lists what changed on the way to MuJoCo and why.
+README.md lists what changed on the way to MuJoCo and why.
 """
 
 from __future__ import annotations

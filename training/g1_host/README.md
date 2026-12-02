@@ -1,210 +1,386 @@
-# G1 fall recovery (standing up): HoST in our MuJoCo stack
+# G1 fall recovery (HoST)
 
-The walking policies can't get up after a fall. This folder trains the policies that
-can, following **HoST** ("Learning Humanoid Standing-up Control across Diverse
-Postures", Huang et al., RSS 2025, [arXiv 2502.08378](https://arxiv.org/abs/2502.08378),
-[code](https://github.com/OpenRobotLab/HoST)), which stood a real G1 up from the
-ground, platforms, walls and slopes. Everything for it lives here; the walking tasks
-(`g1_comp/`) and the shared scripts are untouched.
+Reinforcement learning policies that stand the Unitree G1 up after a fall, from its back,
+front or side, on flat ground, ramps and stairs.
 
-**Two policies, picked by the IMU.** The paper trains one policy per terrain and found
-that training "on your back" and "face down" together made both worse. So, like the
-paper's prone experiment, we keep two families: **supine** (back, sides, sitting
-against a wall) and **prone** (face down, sides). After a fall the robot uses the
-pelvis IMU: body-frame gravity x < 0 means it is on its back -> supine policy, else
-prone. Side-lying starts are rolled 50-90 deg from their family's posture, so each
-policy learns the sides that end up on its side of that switch. `HoST-All` (one
-policy for everything) is there as an experiment.
+| | |
+|---|---|
+| **Paper replicated** | *Learning Humanoid Standing-up Control across Diverse Postures* (HoST), Huang et al., RSS 2025: [paper](https://arxiv.org/abs/2502.08378), [code](https://github.com/OpenRobotLab/HoST) |
+| **Simulator** | HoST: Isaac Gym. Here: mjlab 1.2.0 with MuJoCo Warp 3.5.0 |
+| **Robot** | HoST: 23-joint G1. Here: 29-joint G1, with the same 23 joints controlled |
+| **Sensors** | joint encoders and pelvis IMU, no cameras |
+| **Policies to train** | one supine (on its back), one prone (face down); both include side-lying starts |
+| **Status (Dec 1, 2026)** | Implemented. **No trained policy yet**, so the paper's results are not reproduced. Not tested on the robot. |
+
+**Contents:** [Capabilities](#target-capabilities) · [Tasks](#tasks) ·
+[Comparison with HoST](#comparison-with-host) · [Method](#method) · [Rewards](#rewards) ·
+[Domain randomization](#domain-randomization) · [Training](#training) ·
+[Testing](#testing) · [Robot interface](#robot-interface) · [Files](#files)
+
+## Target capabilities
+
+Training goals, not results:
+
+| Surface | Supine policy (`HoST-Supine-Mixed`) | Prone policy (`HoST-Prone-Mixed`) |
+|---|---|---|
+| Flat ground | back or side, any direction | face down or side, any direction |
+| Ramp, 1-17° (course: 15°) | back or side, head uphill or downhill | face down or side, head uphill or downhill |
+| Stairs, 10-21.5 cm steps (course: 20.3 cm) | back or side, 4 directions | face down or side, 4 directions |
+| Platform, 22-46 cm high | back, legs over the edge | not trained |
+| Wall, 14-84° incline | sitting against it | not trained |
+
+- **Policy choice:** based on gravity's x component in the pelvis frame after the fall:
+  negative means supine, otherwise prone. The 19-situation test does this automatically;
+  on the robot, the operator can choose.
+- **Out of scope:** walking, choosing a safe place to stand, the stairs' side panels, and
+  robot software integration.
 
 ## Tasks
 
-All have the same inputs (456 = 6 frames x 76) and outputs (23 joints), so a model
-of one continues on any other (`--from`).
+All tasks have the same inputs and outputs. The main ones are in bold.
 
-| Task | Robots start | Paper? |
-|---|---|---|
-| `HoST-Ground` | on the back, flat ground | yes |
-| `HoST-Prone` | face down, flat ground | yes (their `ground_prone`) |
-| `HoST-Platform` | on the back on a 22-46 cm platform, legs over the edge | yes |
-| `HoST-Wall` | sitting, pushed back against a 14-84 deg incline | yes |
-| `HoST-Slope` | on the back on a 1-15 deg slope, head uphill | yes |
-| `HoST-Stairs` | on the back or a side across the course's stairs (20 cm risers), any direction | ours |
-| `HoST-Supine-Mixed` | the supine family on flat (back + sides), platform, wall, ramps to 17 deg (head up or down), stairs | ours: **the supine policy to use** |
-| `HoST-Prone-Mixed` | face down + sides on flat, ramps, stairs | ours: **the prone policy to use** |
-| `HoST-All` | everything, plus random falls, in one policy | experiment |
-
-## Commands (from `training/` in the container)
-
-```bash
-python g1_host/scripts/train.py HoST-Ground --env.scene.num-envs 1024          # train (see the sections below)
-python g1_host/scripts/play.py HoST-Ground --viewer viser --checkpoint-file logs/rsl_rl/host_ground/<run>/model_<N>.pt
-python g1_host/scripts/play.py HoST-Supine-Mixed --agent zero --viewer viser    # see the worlds, robots just fall
-python g1_host/scripts/eval.py --task HoST-Ground --checkpoint <model> [--robustness] [--video]
-python g1_host/scripts/eval.py --gallery --supine <model> --prone <model> --video
-python g1_host/scripts/check.py all        # wiring checks, no model needed
-python g1_host/scripts/check_ppo.py        # PPO math vs HoST's code, no simulator needed
-python g1_host/scripts/bench.py HoST-Ground --num-envs 1024 2048               # robots per GPU
-```
-
-Then open <http://localhost:8080> for the viewer. Play and eval use the final action
-bound (0.25) and no pull force, as the paper's evaluation.
-
-**Where to train:** on Google Colab or a laptop (both below), or on the H100 cluster
-([`cluster/README.md`](cluster/README.md), one page for whoever submits the jobs).
-
-## Train on Google Colab
-
-Open [`colab/train_host.ipynb`](https://colab.research.google.com/github/university-of-toronto-humanoid-robotics/humanoid/blob/marki-standup/training/g1_host/colab/train_host.ipynb)
-in Colab, choose a GPU (Runtime > Change runtime type), and run cells 1-4. Then:
-
-- **START** a new run, from zero: cell 6. It refuses if that name already has a saved model.
-- **CONTINUE** a run after a disconnect or a stop: cell 7, with the same task and run
-  name. It refuses if there is no saved model with that name.
-
-Cell 5 is a quick test that training works, and cells 8 and 9 test a policy and record
-videos. Everything is saved in Google Drive, in `humanoid_standup/logs/` (about 6 GB
-for Ground and the two mixed policies). No GitHub or W&B login is needed. The robot
-count (4,096) has not been tested on Colab's GPUs; lower it if memory runs out.
-
-## Train on a laptop (RTX 4060, 8 GB)
-
-Keep it plugged in. Start Docker Desktop, then:
-
-```bash
-docker start humanoid-dev-1
-docker exec -it humanoid-dev-1 bash
-source /opt/mjlab/bin/activate && cd /workspaces/humanoid/training
-```
-
-Run one training at a time. **START a new run, from zero** (here it is named `flat1`).
-Use it once per name: a second time would train from zero again, in a second folder
-with the same name, and overwrite the log. To start over, pick a new name (`flat2`).
-
-```bash
-setsid nohup python g1_host/scripts/train.py HoST-Ground --agent.run-name flat1 --env.scene.num-envs 4096 > logs/flat1.log 2>&1 &
-```
-
-**CONTINUE that run** after stopping it or after a restart. It picks up from the newest
-checkpoint (saved every 100 iterations) and adds to the same log. If the run is
-finished, it does nothing. If there is no checkpoint with that name, it starts from
-zero, so check the name.
-
-```bash
-setsid nohup python g1_host/scripts/train.py HoST-Ground --continue flat1 --env.scene.num-envs 4096 >> logs/flat1.log 2>&1 &
-```
-
-The robot count can change when you continue. If you set `--agent.max-iterations N`,
-give the same N when you continue: it is the total.
-
-```bash
-tail -f logs/flat1.log                                                          # watch (Ctrl+C only stops watching)
-grep -aE "Learning iteration|pull_force|beta:|success_rate|ETA" logs/flat1.log | tail -5
-pkill -f "[t]rain.py"                                                           # stop
-python g1_host/scripts/eval.py --task HoST-Ground --run flat1 --video           # test (after stopping)
-```
-
-Then the same with `HoST-Prone-Mixed` and `HoST-Supine-Mixed` (change the log name
-too). Train each from scratch. Don't combine `--from` with `--continue`: `--from`
-brings the other run's finished curriculum (no pull force) and its iteration count.
-
-Measured on flat ground (`HoST-Ground`); the hours are for its 12,000 iterations:
-
-| Robots | s per iteration | steps/s | Hours |
+| Task | Starting position | Iterations | Source |
 |---|---|---|---|
-| 1,024 | 4.0 | 12,900 | 13 |
-| 2,048 | 6.2 | 16,500 | 21 |
-| 4,096 | 10.7 | 19,000 | 36 |
+| **`HoST-Ground`** | on its back, flat ground; baseline for comparing with the paper | 12,000 | HoST |
+| **`HoST-Prone-Mixed`** | all prone-policy starts listed above | 20,000 | added |
+| **`HoST-Supine-Mixed`** | all supine-policy starts listed above | 20,000 | added |
+| `HoST-Prone` | face down, flat ground | 12,000 | HoST |
+| `HoST-Platform` | on its back on a 22-46 cm platform, legs over the edge | 12,000 | HoST |
+| `HoST-Wall` | sitting against a 14-84° incline, 1 m tall | 7,500 | HoST |
+| `HoST-Slope` | on its back on a 1-15° slope, head uphill | 10,000 | HoST |
+| `HoST-Stairs` | on its back or side on the stairs, 4 directions | 12,000 | added |
+| `HoST-All` | supine, prone, side and random falls in one policy (experiment) | 25,000 | added |
 
-Fewer robots make each iteration faster but give it less data, so they may need more
-iterations. The mixed tasks (20,000 iterations) are not timed yet: at the same speed
-they would take 35 h at 2,048 robots and 59 h at 4,096, and their terrain probably
-makes them slower. Check `nvidia-smi`: if memory gets close to 8 GB, or iterations
-become several times slower, use fewer robots. `bench.py` reports only PyTorch's
-memory, not the simulator's, so don't use its memory number or its recommended
-robot count to decide what fits.
+The stairs have 5 steps with 24 cm treads and a 1.22 m landing, and are 3 m wide.
 
-`eval.py --gallery` is the "does it work everywhere" test: 19 scenarios (flat on the
-back / face down / each side / random fall, platform, walls at 30 and 60 deg, slopes
-and ramps head up / head down / sideways, stairs head up / head down / sideways / face
-down / random fall), 250 robots each with randomization, success rate and time per
-scenario, and an mp4 per scenario with `--video` (`logs/videos/host/`).
+## Comparison with HoST
 
-## What to look at while training (TensorBoard: `tensorboard --logdir logs/rsl_rl`)
+The paper and HoST's released code disagree in places. This port uses the code's values,
+except for how long joint targets are held (see [Different](#different)).
 
-- `Curriculum/force_and_bound/pull_force`: the upward help, 200 N at the start. It drops
-  20 N each time a batch of robots ends an episode with the head above 0.9 m. Should reach 0.
-- `Curriculum/force_and_bound/beta`: the action bound, 1.0 -> 0.25 on the same rule
-  (limits how fast the joints can move: smooth, not violent, get-ups).
-- `Curriculum/force_and_bound/success_rate`: robots standing at the end of their episode.
-- `Reward_group/task|regu|style|post`: one critic per group.
-- `Loss/l2c2_policy`, `Loss/l2c2_value`: the smoothness regularization.
+### Same
 
-## How the paper maps onto our code
-
-| HoST | Here |
+| Part | Kept from HoST |
 |---|---|
-| Observation: ang vel, gravity, q, qd, last action, beta; 6-frame history | `mdp.host_proprio` (history 6, oldest first) |
-| Action: target = q + beta a, PD 200 Hz, policy 50 Hz | `actions.HostJointAction` |
-| 4 critics (task, regu, style, post), weights 2.5 / 0.1 / 1 / 1 | `algorithm.py`, `runner.group_rewards` |
-| Task reward = product of head height and orientation | `runner.group_rewards` (task group) |
-| L2C2 smoothness (actor + critics) | `algorithm.HostPPO.update` |
-| Pulling force 200 N + action bound curriculum | `actions._apply_wrench`, `events.force_and_bound` |
-| Every reward of Tab. VI, per-terrain weights | `mdp.py`, `tasks._rewards` |
-| Domain randomization of Tab. II | `tasks._events`, `events.randomize_actuators` |
-| Terrains (ground, platform, wall, slope) | `terrains.py` |
-| Actor 512-256-128 + tanh, critics 512-256, PPO settings | `params.py`, `algorithm.py` |
-| Evaluation protocol and metrics | `scripts/eval.py` |
+| Observations | contents, scaling, noise and 6-frame history |
+| Control | action formula, 50 Hz policy, 200 Hz simulation, and Kp/Kd gains for the 23 joints |
+| Learning | network sizes, PPO settings, four critics, group weights and L2C2 loss |
+| Rewards | all formulas and weights in HoST's 5 tasks, including the changes for each task |
+| Training help | upward pull and action limit: values, steps and conditions |
+| Randomization | all ranges except restitution (bounciness) |
+| HoST's 5 tasks | starting poses, terrain ranges, settling times and iterations |
+| Testing | success rule, 5 rounds of 250 robots, randomization on, no sensor noise or pull, β = 0.25 |
 
-Every number is in [`params.py`](params.py) with the line of HoST's code or the paper
-table it comes from.
+`scripts/check_ppo.py` compares the main learning calculations with a copy of HoST's.
 
-### Where we follow HoST's code instead of the paper's text
+### Different
 
-The released code and the paper disagree in a few places; the code is what produced
-the paper's results (their README thanks someone for finding "typos in the paper"), so
-we use it. The paper's value is next to each constant in `params.py`.
+| Part | HoST | Here | Reason |
+|---|---|---|---|
+| Joints | 23 | 29; the extra 6 (waist roll/pitch, wrist pitch/yaw) are held at 0 | different G1 version |
+| Motors | PD torques computed in code | MuJoCo position actuators with the same gains | HoST's method would be unstable on the light arm joints in MuJoCo |
+| Joint targets | code: updated every 5 ms | held for 20 ms, as in the paper | matches the robot; `TARGET_UPDATE` in `params.py` switches this |
+| Body contact | HoST's G1 model | friction on every collision shape, plus torso and pelvis boxes | in Unitree's MuJoCo model, only the feet have friction and the torso would roll |
+| Restitution | randomized | not included | no equivalent setting in MuJoCo |
+| Policies | one per terrain | one supine and one prone, each on several surfaces (the single-terrain tasks are also available) | fewer policies to switch between on the robot |
+| Test length | 5 s | 10 s by default, including the fall (`--seconds` changes it) | more time to get up and stay up |
 
-| | Paper | Code (used) |
+Supine and prone stay separate because the paper reports worse results when they are
+trained together.
+
+### Added
+
+- Course stairs, ramps up to 17°, side-lying training starts and random falls (`HoST-All`
+  only).
+- Mixed-surface tasks, with rewards that depend on the surface.
+- On stairs and in mixed tasks, height is measured from the ground under the pelvis, so
+  lying across stairs doesn't count as standing.
+- A 19-situation test that chooses the policy from the direction of gravity.
+
+<details>
+<summary><b>Paper and code disagreements</b></summary>
+
+| Setting | Paper | HoST code (used here) |
 |---|---|---|
-| Joint velocity penalty | -1e-4 | -1e-3 |
-| Joint tracking error penalty | -0.25 | -2.5e-4 |
-| L2C2 weights (actor, critics) | 1, 0.1 | 0.111, 0.0111 (computed from its bounds) |
-| CoM offset, vertical | +-8 cm | +-6 cm |
+| Joint speed penalty | -1e-4 | -1e-3 |
+| Joint target distance penalty | -0.25 | -2.5e-4 |
+| L2C2 weights (actor, critics) | 1, 0.1 | 0.111, 0.0111 (`HoST-Wall` critics: 0.0278) |
+| Vertical center-of-mass shift | ±8 cm | ±6 cm |
 | Control delay | 0-100 ms | 0-20 ms |
-| Platform heights | 20-92 cm | 22-46 cm |
-| Standing pelvis-height reward | squared error | absolute error |
+| Platform height | 20-92 cm | 22-46 cm |
+| Pelvis height reward | squared error | absolute error |
+| Parallel soles: height variance below 0.05 | heights in meters | heights × 10 |
+| Starting joint scale (platform, wall, slope) | ×0.9-1.1 | ×0.8-1.2 |
 
-### What we had to change for MuJoCo / our robot
+</details>
 
-- **29-DoF G1.** Ours has 6 joints the paper's 23-DoF G1 doesn't (waist roll/pitch,
-  wrist pitch/yaw). The policy drives the paper's 23; the 6 are held at 0 by stiff PD,
-  like that robot's locked joints. (`params.POLICY_JOINTS = "all29"` lets it drive all.)
-- **Body contacts with friction, and a real torso.** In Unitree's model only the feet
-  touch the ground with friction, and the torso is one round capsule; lying down, the
-  robot would slide and roll like a log and could never push itself up. All shapes
-  have friction here, plus boxes fitted to the torso and pelvis meshes (`robot.py`).
-- **PD inside MuJoCo.** HoST computes PD torques itself; at Kd = 4 on our light arm
-  joints that is numerically unstable in MuJoCo. We use MuJoCo's position actuators
-  with HoST's gains; motor-strength randomization scales both gains.
-- **Target held per policy step.** HoST's code recomputes q + beta a every 5 ms
-  substep (which makes it a constant torque); the paper's equation and the real robot
-  hold it for the 20 ms step. We hold it (`params.TARGET_UPDATE`; `"substep"` = HoST).
-  Worth one A/B run.
-- **No restitution randomization.** MuJoCo contacts have no restitution coefficient.
-- **Stairs and mixed worlds** measure heights from the ground under the pelvis (one
-  downward ray), so a robot lying head-up on stairs doesn't count as standing.
+## Method
 
-### For running it on the robot later
+### Policy
 
-Each saved model has `policy.onnx` (456 inputs -> 23 actions in [-1, 1]) and
-`policy_meta.json` next to it: joint order, Kp/Kd, beta, the observation layout.
-Per policy step: `q_target = q_measured + beta * action` with beta = 0.25 (the paper
-used 0.3 on hardware for less jerk), held joints at 0, pelvis IMU. The paper raised
-hip/knee Kp to 200/275 on the real G1 to close a torque gap.
+| Part | Details |
+|---|---|
+| **Input (456)** | 6 frames of 76 values, oldest first: angular velocity ×0.25 (3), gravity direction (3), joint positions (23), joint speeds ×0.05 (23), last action (23), β (1) |
+| **Output (23)** | `joint target = current position + β × action`, at 50 Hz |
+| **Networks** | actor 512-256-128 with tanh output; four critics, each 512-256; ELU activations |
+
+| Joints | Hip | Knee | Ankle | Waist yaw, shoulder, elbow, wrist roll | Held waist | Held wrist |
+|---|---|---|---|---|---|---|
+| **Kp / Kd** | 150 / 4 | 200 / 6 | 40 / 2 | 100 / 4 | 200 / 5 | 20 / 0.5 |
+
+### Learning
+
+- **PPO:** 50 steps per robot per iteration, 5 epochs, 4 minibatches, learning rate 1e-3
+  (adaptive, target KL 0.01), clip 0.2, entropy 0.01, γ 0.99, λ 0.95.
+- **Four critics:** one per reward group. Their normalized advantages are combined using
+  the group weights.
+- **L2C2:** an extra loss that makes the actor and critics respond smoothly to small input
+  changes.
+
+### Episodes
+
+1. The robot is dropped in its starting pose and settles without policy control: 0.6 s,
+   or 1 s on walls and stairs, and for flat-ground starts in `HoST-All`. Wall starts also
+   get a 100 N push toward the wall.
+2. The policy takes over until the 10 s episode ends.
+
+Every task ends an episode early if the simulation becomes unstable (joint speed over
+300 rad/s or pelvis speed over 20 m/s). Three tasks have extra limits:
+
+| Task | Ends early if |
+|---|---|
+| `HoST-Platform` | the pelvis is below 0.2 m, or the feet are above 0.35 m |
+| `HoST-Wall` | the head is below 0.2 m, or the feet are above 0.35 m |
+| `HoST-Slope` | the pelvis is more than 0.1 m below the feet |
+
+### Training help (curriculum)
+
+When a group of robots finishes its episodes with an average head height above 0.9 m,
+both values drop by one step for those robots:
+
+| Help | Start → end | Step | Details |
+|---|---|---|---|
+| Upward pull on the torso | 200 → 0 N | 20 N | Supine tasks: only while the pelvis is nearly upright. Prone tasks and `HoST-All`: at any angle. |
+| Action limit β | 1 → 0.25 | 0.02 | Smaller values limit how far each action moves the joint target. |
+
+Terrain difficulty doesn't increase during training: robots are spread across all levels
+from the start.
+
+## Rewards
+
+In these tables:
+- **Prone** means `HoST-Prone` and `HoST-Prone-Mixed`.
+- **Non-flat** means platform, wall, slope, ramp or stairs. In mixed tasks, these changes
+  depend on each robot's surface.
+- The robot is **rising** when its pelvis is above 0.45 m, and **standing** when it is
+  above 0.65 m (`HoST-Slope`: 0.40 m and 0.60 m).
+
+All groups except Task are multiplied by the 0.02 s time step.
+
+### Task: get up (group weight 2.5; prone: 1)
+
+The two rewards are multiplied together, and each is at most 1.
+
+| Reward | Highest when |
+|---|---|
+| Head height | at least 1 m above the feet (stairs and mixed tasks: above the ground under the pelvis) |
+| Orientation | the pelvis is upright |
+
+### Regularization: smooth, safe motion (group weight 0.1)
+
+| Penalty | Weight | Penalty | Weight |
+|---|---|---|---|
+| Joint acceleration² | -2.5e-7 | Joint speed² | -1e-3 |
+| Change in action² | -0.01 | Distance from joint target² | -2.5e-4 |
+| Action jerkiness² (second difference) | -0.01 | Past 90% of a joint's position limits | -100 |
+| Torque² | -2.5e-6 | Past 90% of a joint's speed limit | -1 |
+| Joint power | -2.5e-5 | | |
+
+### Style: how it gets up (group weight 1)
+
+| Reward or penalty | Weight | Changes |
+|---|---|---|
+| Soles parallel to the ground | +20 | prone: off |
+| Shins vertical while rising or standing | +10 | prone: thighs instead, at any height |
+| Each foot low and horizontally near the pelvis while standing | +2.5 | |
+| Low roll and pitch speed while rising or standing | +1 | prone: +25 |
+| Legs mirror each other | off | platform and wall: +1 |
+| Waist yaw past 1.4 rad | -10 | |
+| Hip yaw: one side past 1.4 rad, or both past 0.9 rad | -10 | |
+| Hip roll: one side past 1.4 rad, or both past 0.9 rad | -10 | |
+| Hip pitch: one side past 0.9 rad, or both past 0.8 rad | off | prone: -10 |
+| Feet more than 0.9 m apart | -10 | |
+| Arms too far inward (shoulder roll) | -2.5 | `HoST-Wall` and `HoST-Slope`: different angle limits |
+| Knee past 2.85 rad, or bent backward past 0.06 rad | -0.25 | non-flat: -10 |
+| Foot hits something sideways (horizontal force over 3× vertical) | off | non-flat: -25 |
+
+### Post-task: stay standing (group weight 1)
+
+All apply only while standing, except the last one.
+
+| Reward | Weight |
+|---|---|
+| Low roll and pitch speed | +10 |
+| Low horizontal speed | +10 |
+| Pelvis upright | +10 |
+| Pelvis at 0.75 m (`HoST-Slope`: 0.70 m) | +10 |
+| Arms and waist near their standing pose | +10 |
+| Feet at the same height | +2.5 |
+| Legs mirror each other, at any height (prone only) | +10 |
+
+Formulas: [`mdp.py`](mdp.py). Weights: [`params.py`](params.py).
+
+## Domain randomization
+
+| What | Range | Chosen |
+|---|---|---|
+| Mass of each body part except the torso | ×0.8-1.2 | once per robot |
+| Extra torso mass | -2 to +5 kg | once per robot |
+| Torso center of mass | ±12 cm in x and y, ±6 cm in z | once per robot |
+| Friction of the robot's collision shapes | 0.1-1.0 | once per robot |
+| Kp and Kd | ×0.85-1.15 (prone: ×0.85-1.25) | per joint, every episode |
+| Motor strength | ×0.9-1.1 | per joint, every episode |
+| Constant torque error | ±5% of the torque limit | per joint, every episode |
+| Control delay | 0-20 ms | every episode |
+| Starting joint angles | start pose ×0.9-1.1, then ±0.1 rad¹ | every episode |
+| Side-lying starts | rolled 50-90° from supine or prone | every episode |
+
+Kp, Kd, motor strength, torque error and delay apply to the 23 controlled joints.
+
+**Sensor noise (every step):** angular velocity ±0.2 rad/s, gravity direction ±0.05,
+joint position ±0.01 rad, joint speed ±1.5 rad/s, β ±0.025.
+
+**Pushes:** there are no random pushes in training. Constant pushes are part of the
+robustness test.
+
+¹ ×0.8-1.2 for platform and wall starts, `HoST-Slope`, and `HoST-Supine-Mixed` ramps.
+Random falls use random joint angles.
+
+## Training
+
+Train each main policy from scratch: `HoST-Ground`, `HoST-Prone-Mixed`, then
+`HoST-Supine-Mixed`.
+
+| Where | Instructions | Tested so far |
+|---|---|---|
+| Docker + NVIDIA GPU | below | short training runs, stopping and continuing |
+| Google Colab | [open the notebook](https://colab.research.google.com/github/university-of-toronto-humanoid-robotics/humanoid/blob/marki-standup/training/g1_host/colab/train_host.ipynb); run cells 1-5, then cell 6 (**START**) or 7 (**CONTINUE**) | most cells, in Docker; not confirmed on Colab |
+| Killarney (H100) | [`cluster/README.md`](cluster/README.md) | no successful run yet |
+
+### Docker
+
+Requires an NVIDIA driver version 580 or newer. With the
+[team container](../../README.md) running, open a shell from the repo root:
+
+```bash
+docker compose -f docker/compose.<os>.yaml exec dev bash
+```
+
+Inside the container:
+
+```bash
+source /opt/mjlab/bin/activate && cd /workspaces/humanoid/training && mkdir -p logs
+pgrep -af "[t]rain.py"      # prints nothing if no training is running
+```
+
+**START** from zero. Use a new run name each time: reusing one starts over and overwrites
+the log.
+
+```bash
+setsid nohup python g1_host/scripts/train.py HoST-Ground --agent.run-name ground1 --env.scene.num-envs 2048 > logs/ground1.log 2>&1 &
+```
+
+**CONTINUE** from the newest saved model. If that run has no saved model, this starts from
+zero.
+
+```bash
+setsid nohup python g1_host/scripts/train.py HoST-Ground --continue ground1 --env.scene.num-envs 2048 >> logs/ground1.log 2>&1 &
+```
+
+**WATCH** or **STOP**:
+
+```bash
+tail -f logs/ground1.log    # Ctrl+C stops watching, not training
+pkill -f "[t]rain.py"       # stops training
+```
+
+- Models are saved in `logs/rsl_rl/<task>/<date>_<run name>/` at the first iteration, then
+  every 100. Stopping loses any progress since the last save.
+- For another policy, change the task, run name and log name.
+- `--agent.max-iterations` changes the length. With `--continue`, it is the total.
+
+Speed of `HoST-Ground` on an RTX 4060 Laptop GPU (8 GB):
+
+| Robots | Seconds per iteration | 12,000 iterations |
+|---|---|---|
+| 1,024 | 4.0 | 13 h |
+| 2,048 (recommended for this GPU) | 6.3 | 21 h |
+| 4,096 (HoST's setting) | 67 in training; 10.7 in a short test (cause unknown) | about 9 days |
+
+The mixed tasks and other GPUs have not been timed.
+
+### Progress
+
+Run `tensorboard --logdir logs/rsl_rl --bind_all`, or check the log. These values are under
+`Curriculum/force_and_bound/`:
+
+| Value | Expected change |
+|---|---|
+| `pull_force` | 200 → 0 |
+| `beta` | 1 → 0.25 |
+| `success_rate` | toward 1; includes help from the pull until `pull_force` reaches 0 |
+
+## Testing
+
+Stop training, then run these in the container from `training/`:
+
+```bash
+# One policy, with a video
+python g1_host/scripts/eval.py --task HoST-Ground --run ground1 --video
+
+# Same, plus robustness: +4 to 12 kg, center of mass ±5 and ±10 cm, constant 25-100 N pushes
+python g1_host/scripts/eval.py --task HoST-Ground --run ground1 --robustness
+
+# Both policies in all 19 situations, with videos
+python g1_host/scripts/eval.py --gallery --supine <model.pt> --prone <model.pt> --video
+
+# Check the code without a trained model
+python g1_host/scripts/check_ppo.py
+python g1_host/scripts/check.py all
+```
+
+- **Success:** the pelvis rises above 0.7 m (`HoST-Slope`: 0.6 m above the feet) and never
+  drops below 0.5 m afterward.
+- **Other measurements:** time to stand, foot movement after standing, smoothness, and
+  energy used before standing.
+- **Output:** results go to `logs/eval/`, and videos to `logs/videos/host/`.
+
+| Surface | Situations |
+|---|---|
+| Flat (5) | back, face down, left side, right side, random fall* |
+| Platform (1) | on the back, 30 cm high |
+| Wall (2) | sitting, 30° and 60° |
+| Slope and ramp (6) | 10°: on the back, head up or down. 15°: on the back, head up, down or sideways*; face down, head down |
+| Stairs, 20.3 cm steps (5) | on the back, head up, down or sideways; face down, head down; random fall* |
+
+\* Not a training start for either main mixed policy.
+
+## Robot interface
+
+Not integrated with the robot yet. Each run folder with saved models also has:
+
+| File | Contents |
+|---|---|
+| `policy.onnx` | the folder's newest saved policy: 456 inputs, 23 outputs from -1 to 1 |
+| `policy_meta.json` | joint order, Kp/Kd, β and input layout |
+
+At 50 Hz, send `joint target = measured position + 0.25 × action` and hold the other 6
+joints at 0. On the real G1, the paper used β = 0.3 and raised Kp to 200 for the hips and
+275 for the knees.
 
 ## Files
 
-| File | |
+| File | Contents |
 |---|---|
 | `params.py` | every number, with its source |
 | `robot.py` | the G1 for standing up (contacts, actuators, joints) |
