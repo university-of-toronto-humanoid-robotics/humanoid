@@ -23,6 +23,14 @@ COURSE_START_XY = np.array([11.0, 4.21])
 RAMP_SPEED = 0.45  # m/s before the usual slowdown near a target
 STAIR_SPEED = 0.30  # m/s through the stairs after C2
 CRUISE_SPEED = 0.30  # m/s on the rest of the route
+DOOR_SPEED = 0.20  # m/s through the doorway; kept inside the terrain-teacher range
+# Terrain teachers walk at 0.2–0.8 m/s, |vy| ≤ 0.1 m/s, and |yaw| ≤ 0.5 rad/s.
+TEACHER_MIN_VX = 0.20
+TEACHER_MAX_VX = 0.80
+TEACHER_MAX_VY = 0.10
+TEACHER_MAX_YAW = 0.50
+# Terrain teachers turn with heading stiffness 1, so yaw command equals the heading error.
+TEACHER_HEADING_GAIN = 1.0
 SPEED_KP = 0.8
 SPEED_FILTER_SECONDS = 0.30
 YAW_RATE_KP = 0.8
@@ -132,8 +140,14 @@ class RouteStart:
 
 
 def start_before_waypoint(route: dict, course: CourseMap, path: RoutePath,
-                          waypoint_id: str, lead_m: float = 0.5) -> RouteStart:
-  """Pick a route-aligned spawn shortly before a named outbound waypoint."""
+                          waypoint_id: str, lead_m: float = 0.5,
+                          face_waypoint: str | None = None) -> RouteStart:
+  """Pick a route-aligned spawn shortly before a named outbound waypoint.
+
+  A zero lead on a goal or the finish counts that point as already reached, so
+  the follower starts toward the next target. ``face_waypoint`` aims the spawn
+  at that point instead of along the local route tangent.
+  """
   if lead_m < 0:
     raise ValueError("Start lead distance must be nonnegative")
   point = next((p for p in route["waypoints"] if p["id"] == waypoint_id), None)
@@ -146,7 +160,18 @@ def start_before_waypoint(route: dict, course: CourseMap, path: RoutePath,
   before = path.point_at(max(0.0, progress_s - 0.15))
   after = path.point_at(min(path.length, progress_s + 0.15))
   yaw = math.atan2(float(after[1] - before[1]), float(after[0] - before[0]))
-  return RouteStart(xy, yaw, float(course.heights_at(xy)), progress_s)
+  if face_waypoint is not None:
+    face = next((p for p in route["waypoints"] if p["id"] == face_waypoint), None)
+    if face is None:
+      raise ValueError(f"Unknown route waypoint {face_waypoint!r}")
+    delta = np.array([face["x"], face["y"]]) - xy
+    if float(np.linalg.norm(delta)) < 1e-6:
+      raise ValueError("Face waypoint is at the spawn point")
+    yaw = math.atan2(float(delta[1]), float(delta[0]))
+  route_s = progress_s
+  if lead_m == 0 and point["kind"] in {"goal", "end"}:
+    route_s = min(path.length, float(path.s[index]) + 1e-3)
+  return RouteStart(xy, yaw, float(course.heights_at(xy)), route_s)
 
 
 def build_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath, list[str]]:
@@ -350,30 +375,32 @@ class RouteFollower:
     on_ramps = 6.1 <= cad_xy[0] <= 8.6
     speed = CRUISE_SPEED
     if near_door:
-      speed = 0.18
+      speed = DOOR_SPEED
     elif on_stairs:
       speed = STAIR_SPEED
     elif on_ramps:
       speed = RAMP_SPEED
-    speed *= float(np.clip(goal_distance / 0.40, 0.4, 1.0))
-    if abs(heading_error) > 0.65:
-      vx = vy = 0.0
-    else:
-      vx = float(np.clip(speed * math.cos(heading_error), 0.0, 1.0))
-      vy = float(np.clip(speed * math.sin(heading_error), -0.3, 0.3))
+    speed = max(TEACHER_MIN_VX, speed * float(np.clip(goal_distance / 0.40, 0.4, 1.0)))
+    # Stay inside the terrain-teacher command box, including while the heading is off.
+    # A large error used to stop and spin at ±1 rad/s, which those teachers never see.
+    vx = float(np.clip(speed * math.cos(heading_error), TEACHER_MIN_VX, TEACHER_MAX_VX))
+    vy = float(np.clip(speed * math.sin(heading_error), -TEACHER_MAX_VY, TEACHER_MAX_VY))
     self.target_vx = vx
-    if vx > 0 and measured_vx is not None:
+    if measured_vx is not None:
       # Filter gait oscillations before feeding body-frame speed back to the route follower.
+      # Feedback may ease off when the body is faster than the path. It must not raise the
+      # command when the robot slows down or walks backward.
       if self.filtered_vx is None:
         self.filtered_vx = vx  # start at the target to avoid a launch-time jump
       else:
         alpha = 1.0 - math.exp(-dt / SPEED_FILTER_SECONDS)
         self.filtered_vx += alpha * (measured_vx - self.filtered_vx)
-      max_vx = 0.30 if near_door else 0.80
-      vx = float(np.clip(vx + SPEED_KP * (vx - self.filtered_vx), 0.0, max_vx))
+      corrected = vx + SPEED_KP * (vx - self.filtered_vx)
+      vx = float(np.clip(corrected, TEACHER_MIN_VX, self.target_vx))
     else:
       self.filtered_vx = None
-    target_yaw_rate = float(np.clip(2.0 * heading_error, -1.0, 1.0))
+    target_yaw_rate = float(np.clip(
+      TEACHER_HEADING_GAIN * heading_error, -TEACHER_MAX_YAW, TEACHER_MAX_YAW))
     self.target_yaw_rate = target_yaw_rate
     yaw_rate = target_yaw_rate
     if measured_yaw_rate is not None:
@@ -382,10 +409,13 @@ class RouteFollower:
       else:
         alpha = 1.0 - math.exp(-dt / YAW_RATE_FILTER_SECONDS)
         self.filtered_yaw_rate += alpha * (measured_yaw_rate - self.filtered_yaw_rate)
-      yaw_rate = float(np.clip(
+      corrected = float(np.clip(
         target_yaw_rate + YAW_RATE_KP * (target_yaw_rate - self.filtered_yaw_rate),
-        -1.0, 1.0,
+        -TEACHER_MAX_YAW, TEACHER_MAX_YAW,
       ))
+      # Only keep a correction that eases the heading command toward zero.
+      if corrected * target_yaw_rate > 0.0 and abs(corrected) < abs(target_yaw_rate):
+        yaw_rate = corrected
     else:
       self.filtered_yaw_rate = None
     fraction = (self.progress_s + (path.length if self.phase == "return" else 0.0)) / (2 * path.length)

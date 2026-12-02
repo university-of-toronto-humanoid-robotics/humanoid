@@ -63,6 +63,13 @@ def student_env_cfg(feature: str, *, stage: str, num_envs: int,
          g1_flat_heightmap_env_cfg() if feature == "flat" else
          rpl_env_cfg(feature, play=False))
   cfg.scene.num_envs = num_envs
+  if feature == "flat":
+    # The flat checkpoint's own task walks backward and yaws at ±1 rad/s. Distillation
+    # keeps it on the same command box as the terrain teachers.
+    twist = cfg.commands["twist"]
+    twist.ranges.lin_vel_x = (0.2, 0.8)
+    twist.ranges.lin_vel_y = (-0.1, 0.1)
+    twist.ranges.ang_vel_z = (-0.5, 0.5)
   cfg.observations["actor"].enable_corruption = False
   if "corrupt" in cfg.observations["actor"].terms["height_scan"].params:
     cfg.observations["actor"].terms["height_scan"].params["corrupt"] = False

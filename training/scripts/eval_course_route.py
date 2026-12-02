@@ -474,6 +474,8 @@ def main() -> None:
   parser.add_argument("--start-waypoint", help="Start before an outbound route waypoint, e.g. P8")
   parser.add_argument("--start-lead-m", type=float, default=0.5,
                       help="Distance before the chosen waypoint; 0 starts at it (default: 0.5)")
+  parser.add_argument("--face-waypoint",
+                      help="Aim the spawn at this waypoint instead of along the route")
   parser.add_argument("--viewer", choices=("viser", "native", "none"), default="viser")
   parser.add_argument("--head-camera", action="store_true",
                       help="Show the head camera RGB/depth feed and ground footprint in Viser")
@@ -488,6 +490,8 @@ def main() -> None:
     parser.error(f"Checkpoint not found: {args.checkpoint}")
   if args.max_seconds <= 0:
     parser.error("--max-seconds must be positive")
+  if args.face_waypoint and not args.start_waypoint:
+    parser.error("--face-waypoint requires --start-waypoint")
 
   route = load_route(args.route)
   course = CourseMap.load()
@@ -496,7 +500,8 @@ def main() -> None:
     smoothed = []
   else:
     outbound, returning, smoothed = build_paths(route, course)
-  start = (start_before_waypoint(route, course, outbound, args.start_waypoint, args.start_lead_m)
+  start = (start_before_waypoint(route, course, outbound, args.start_waypoint, args.start_lead_m,
+                                 face_waypoint=args.face_waypoint)
            if args.start_waypoint else None)
   print(f"Route: {outbound.length:.2f} m out, {returning.length:.2f} m back; "
         f"{'straight segments and in-place turns' if args.simplified else 'smoothed corners: ' + (', '.join(smoothed) or 'none')}")
@@ -507,8 +512,9 @@ def main() -> None:
     print("Head camera enabled: open Controls > Camera Feeds in Viser.")
   if start is not None:
     configure_course_spawn(cfg, course, start)
+    facing = f", facing {args.face_waypoint}" if args.face_waypoint else ""
     print(f"Starting {args.start_lead_m:.2f} m before {args.start_waypoint} at "
-          f"CAD ({start.xy[0]:.2f}, {start.xy[1]:.2f}), heading {start.yaw:.2f} rad")
+          f"CAD ({start.xy[0]:.2f}, {start.xy[1]:.2f}), heading {start.yaw:.2f} rad{facing}")
   agent_cfg = load_rl_cfg(TASK)
   env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device="cpu"),
                            clip_actions=agent_cfg.clip_actions)

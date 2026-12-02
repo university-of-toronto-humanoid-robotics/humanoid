@@ -228,9 +228,9 @@ class StudentDistillationTest(unittest.TestCase):
     flat = student_env_cfg("flat", stage="bc", num_envs=60)
     twist = flat.commands["twist"]
     self.assertTrue(twist.heading_command)
-    self.assertEqual(twist.ranges.lin_vel_x, (-1.0, 2.0))
-    self.assertEqual(twist.ranges.lin_vel_y, (-1.0, 1.0))
-    self.assertEqual(twist.ranges.ang_vel_z, (-1.0, 1.0))
+    self.assertEqual(twist.ranges.lin_vel_x, (0.2, 0.8))
+    self.assertEqual(twist.ranges.lin_vel_y, (-0.1, 0.1))
+    self.assertEqual(twist.ranges.ang_vel_z, (-0.5, 0.5))
     self.assertEqual(flat.scene.terrain.terrain_type, "plane")
     maze = student_env_cfg("maze", stage="dagger", num_envs=60)
     self.assertTrue(maze.scene.terrain.terrain_generator.sub_terrains["maze"].flat_only)
