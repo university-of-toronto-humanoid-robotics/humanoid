@@ -37,6 +37,10 @@ Start with a modest environment count and scale it after observing GPU and
 system memory: course geometry, contacts, and map probes cost more than flat
 ground. The v4 checkpoint is currently local; upload it to Drive or add it to
 the source branch before running Colab.
+The course reserves 2048 constraint rows per world (`sim.njmax`); the inherited
+1500 caused repeated `nefc overflow` warnings during a 2048-environment run.
+Increasing this capacity also increases GPU memory use, so recheck memory when
+scaling the number of environments.
 
 `--resume-ppo` loads **actor, critic, and optimizer** from an RSL-RL
 `model_<N>.pt` checkpoint and performs `--iterations` additional updates in a

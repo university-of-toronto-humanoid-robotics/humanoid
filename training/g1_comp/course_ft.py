@@ -305,6 +305,7 @@ def course_ft_env_cfg(play: bool = False, num_envs: int = 1,
     raise ValueError("segment_length must be positive")
   cfg = add_student_observations(g1_course_heightmap_env_cfg(play=True), "corrupted")
   cfg.scene.num_envs = num_envs
+  cfg.sim.njmax = 2048  # CAD course exceeded the inherited 1500 constraint rows.
   cfg.episode_length_s = 20.0
   cfg.events["reset_base"] = EventTermCfg(func=reset_course_route, mode="reset")
   ranges = deepcopy(cfg.commands["twist"].ranges)
