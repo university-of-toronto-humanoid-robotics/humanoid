@@ -4,6 +4,9 @@ The original height-map policy and the new competition tasks are both available.
 For native Apple Silicon setup, see [the Mac guide](../docs/native-macos.md).
 For the existing rough height-map checkpoint on a fixed Mobility Trial route,
 see [evaluation/README.md](evaluation/README.md).
+For course-wide PPO fine-tuning of the five-map student, see
+[COMPETITION_FT.md](COMPETITION_FT.md) and the dedicated
+[Colab notebook](notebooks/train_competition_ft.ipynb).
 
 Two Colab notebooks serve different policy families:
 

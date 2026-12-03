@@ -56,7 +56,7 @@ class StudentRouteViewer(StudentMapOverlay, RouteViewer):
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--checkpoint", type=Path, required=True,
-                      help="BC or DAgger student_*.pt weights checkpoint")
+                      help="BC, DAgger, or Competition-FT exported student_*.pt checkpoint")
   parser.add_argument("--map-mode", choices=("clean", "corrupted", "corrupted-mid-leg-cap"),
                       default="corrupted")
   parser.add_argument("--route", type=Path, default=ROUTE)
@@ -85,8 +85,8 @@ def main() -> None:
   if args.face_waypoint and not args.start_waypoint:
     parser.error("--face-waypoint requires --start-waypoint")
   saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-  if saved.get("stage") not in ("bc", "dagger") or "student" not in saved:
-    raise ValueError("Expected a BC or DAgger student_*.pt checkpoint")
+  if saved.get("stage") not in ("bc", "dagger", "course-ppo") or "student" not in saved:
+    raise ValueError("Expected a BC, DAgger, or Competition-FT student_*.pt checkpoint")
   # Checkpoints saved before observation_dim are the two-map CNN.
   obs_dim = saved.get("observation_dim", LegacyTemporalStudentActor.OBS_DIM)
   if obs_dim == LegacyTemporalStudentActor.OBS_DIM:

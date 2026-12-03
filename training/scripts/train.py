@@ -88,5 +88,7 @@ def use_from_option(argv: list[str]) -> list[str]:
   return args + ["--agent.resume", "True", "--agent.load-run", run, "--agent.load-checkpoint", source.name]
 
 
+if len(sys.argv) > 1 and sys.argv[1] == "Competition-FT":
+  raise SystemExit("Competition-FT loads a distilled student actor; use scripts/train_competition_ft.py")
 sys.argv = use_from_option(sys.argv)
 runpy.run_path(str(_setup.UNITREE / "scripts" / "train.py"), run_name="__main__")

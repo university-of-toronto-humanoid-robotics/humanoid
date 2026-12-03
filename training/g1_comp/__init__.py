@@ -24,6 +24,7 @@ training/scripts/ set that up.
 """
 
 from mjlab.tasks.registry import register_mjlab_task
+from mjlab.rl import MjlabOnPolicyRunner
 from src.tasks.velocity.rl import VelocityOnPolicyRunner
 
 from .env_cfgs import (
@@ -45,6 +46,7 @@ from .rpl import (RPL_TASKS, rpl_descend_slower_env_cfg, rpl_env_cfg,
                   rpl_maze_env_cfg, rpl_runner_cfg)
 from .rpl_cnn import TASK as RPL_CNN_ASCEND_TASK, cnn_ascend_env_cfg, cnn_ascend_runner_cfg
 from .cnn_flat import TASK as CNN_FLAT_TASK, cnn_flat_runner_cfg
+from .course_ft import TASK as COURSE_FT_TASK, course_ft_env_cfg, course_ft_runner_cfg
 
 register_mjlab_task(
   task_id="G1-Flat-HeightMap",
@@ -92,6 +94,14 @@ register_mjlab_task(
   play_env_cfg=g1_course_heightmap_env_cfg(play=True),
   rl_cfg=g1_course_heightmap_ppo_runner_cfg(),
   runner_cls=VelocityOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id=COURSE_FT_TASK,
+  env_cfg=course_ft_env_cfg(),
+  play_env_cfg=course_ft_env_cfg(play=True),
+  rl_cfg=course_ft_runner_cfg(),
+  runner_cls=MjlabOnPolicyRunner,
 )
 
 register_mjlab_task(
