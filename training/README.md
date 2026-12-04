@@ -433,6 +433,7 @@ What's in `training/models/` now:
 | `models/g1_walk/model_<N>.pt` (N = 500 … 12400) | `Unitree-G1-Flat` | Unitree's flat walking demo. The early ones show how learning progresses |
 | `models/best_g1_flat_heightmap/model_1999.pt` | `G1-Flat-HeightMap` | Earlier flat walking policy with the 693-point height map |
 | `models/best_g1_rough_heightmap/model_5996.pt` | `G1-Rough-HeightMap` | Earlier rough-terrain policy; default for the route evaluator |
+| `models/g1_mixed_noisy_heightmap_v3/model_13200.pt` | `G1-Mixed-Noisy-HeightMap-v3` | 10992 fine-tuned for 2,208 of 5,000 iterations (510 robots) with the actor reading the noisy elevation map. Same 791-input layout as 10992, so it runs on the walk controller |
 
 What a training run's folder holds:
 - `<experiment>` is the task's configured log name, for example `flat`, `open`,
