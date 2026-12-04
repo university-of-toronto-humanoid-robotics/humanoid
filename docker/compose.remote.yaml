@@ -1,0 +1,19 @@
+name: humanoid-remote
+# The remote-testing image (Dockerfile.remote) on a G1's Jetson: our code is inside, no repo needed.
+#   docker compose -f compose.remote.yaml pull
+#   docker compose -f compose.remote.yaml up -d
+#   docker compose -f compose.remote.yaml exec robot bash
+# TAG: jetpack5 (cat /etc/nv_tegra_release says R35) or jetpack6 (R36).
+services:
+  robot:
+    image: ghcr.io/university-of-toronto-humanoid-robotics/humanoid-remote:${TAG:-jetpack5}
+    runtime: nvidia            # the Jetson's GPU and CUDA, for the elevation map
+    network_mode: host         # on the robot's network: /lowstate, /lowcmd, the LiDAR, and the laptop
+    ipc: host
+    privileged: true           # USB (the RealSense) and raw network access for the LiDAR driver
+    volumes:
+      - /dev:/dev
+      - /usr/local/cuda-11.4:/usr/local/cuda-11.4:ro   # JetPack 5's CUDA, for the elevation map (CuPy)
+    stdin_open: true
+    tty: true
+    restart: "no"              # never restart by itself: a controller that comes back on its own is dangerous

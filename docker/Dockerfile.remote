@@ -1,0 +1,37 @@
+# The REMOTE-TESTING image: the robot image (Dockerfile.robot) with our code already inside and built, so the
+# competition's remote-testing team can pull it and run it on their G1's Jetson without a copy of the repo.
+# Our own robots use Dockerfile.robot + compose.robot.yaml, which mount the repo instead.
+#
+# Built on a PC from the repo's root (ARM64 through emulation), from an existing robot image:
+#   docker build -f docker/Dockerfile.remote --build-arg BASE=humanoid-robot:latest \
+#     -t ghcr.io/university-of-toronto-humanoid-robotics/humanoid-remote:jetpack5 .
+# BASE picks the JetPack: a robot image built with CUPY=cupy-cuda11x is JetPack 5, cupy-cuda12x is JetPack 6.
+# docker/Dockerfile.remote.dockerignore picks what goes in: ros2_ws/src, sim, description, training/models.
+ARG BASE=humanoid-robot:latest
+FROM ${BASE}
+
+# The two fixes found on the G1's JetPack 5 Jetson on 2026-12-02 (docs/test_day_2026-12-01.md, robot.md):
+# - OpenCV with its own libraries: Ubuntu's python3-opencv crashed on import (libgstbase: undefined symbol) because
+#   the NVIDIA runtime lends the Jetson's older GStreamer into the container.
+# - CuPy looks for JetPack 5's CUDA 11.4 (libnvrtc.so.11.2), which the NVIDIA runtime does not lend: run the
+#   container with -v /usr/local/cuda-11.4:/usr/local/cuda-11.4:ro (compose.remote.yaml does). These paths find it.
+RUN pip install --break-system-packages --no-cache-dir --no-deps opencv-python-headless==4.10.0.84
+ENV CUDA_PATH=/usr/local/cuda-11.4 \
+    LD_LIBRARY_PATH=/usr/local/cuda-11.4/targets/aarch64-linux/lib:/usr/local/cuda-11.4/lib64:/usr/local/cuda/lib64:/usr/local/cuda/targets/aarch64-linux/lib:/usr/lib/aarch64-linux-gnu/tegra
+
+# The same layout as the mounted repo, so every path our launch files use works unchanged.
+COPY . /workspaces/humanoid
+RUN bash -c "source /opt/ros/jazzy/setup.bash && cd /workspaces/humanoid/ros2_ws \
+    && colcon build --symlink-install --parallel-workers 2 --event-handlers console_direct- \
+    && rm -rf build/*/CMakeFiles log"
+
+# What compose.robot.yaml sets, baked in so a plain `docker run` works too. The DDS file pins the Jetson's wired
+# address (192.168.123.164); if theirs differs, mount a corrected copy over /cyclonedds.xml.
+COPY docker/cyclonedds_robot.xml /cyclonedds.xml
+ENV ROS_DOMAIN_ID=0 \
+    RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+    CYCLONEDDS_URI=file:///cyclonedds.xml \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=all
+WORKDIR /workspaces/humanoid
+CMD ["bash"]
