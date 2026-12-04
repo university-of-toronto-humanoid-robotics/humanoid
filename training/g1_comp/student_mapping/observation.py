@@ -116,6 +116,7 @@ class StudentHeightMap:
     self.last_map_time = torch.full((self.n,), -1e6, device=env.device)
     self.last_source = None
     self.last_observed = None
+    self.last_points = None  # [B, 693, 3] world xy and map ground height (for viewers)
     self.map_age_s = None
     self._rows, self._cols = 21, 33
     self._probe_side = round(cfg.cells * cfg.resolution / cfg.probe_resolution) + 1
@@ -262,6 +263,7 @@ class StudentHeightMap:
       return select_ground(observed, valid, filled, fill_valid, near[None], foot_height)
 
     ground, source = project(self.height, self.valid, self.filled_height, self.fill_valid, self.center)
+    self.last_points = torch.cat((xy, ground.unsqueeze(-1)), dim=-1)
     self.last_source = source
     self.last_observed = source == 0
     self.map_age_s = now - self.last_map_time

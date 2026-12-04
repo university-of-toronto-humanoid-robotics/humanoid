@@ -52,6 +52,10 @@ REWARD_TASKS = ("G1-Course-HeightMap", "G1-Rough-HeightMap", "G1-Open-HeightMap"
 # which the course doesn't have: left out, with their sensors.
 LANE_ONLY_REWARDS = ("wall_proximity", "wall_contact")
 LANE_ONLY_SENSORS = ("wall_contact",)
+# Elevation-map scan in the viewer, by where each point's height came from.
+SCAN_COLORS = ((0.1, 0.9, 0.3, 0.9),   # observed by the map
+               (1.0, 0.6, 0.1, 0.9),   # unseen near the feet: the lower foot's height
+               (0.75, 0.3, 1.0, 0.9))  # unseen farther out: inpainted
 DEFAULT_CHECKPOINT = TRAINING / "models" / "best_g1_rough_heightmap" / "model_5996.pt"
 
 
@@ -413,6 +417,25 @@ class NativeRouteViewer(NativeMujocoViewer):
     self.evaluator.reset_trial()
 
 
+def show_actor_scan(base, show_true_scan: bool) -> None:
+  """Draw the elevation-map scan the policy reads (SCAN_COLORS), at the map's ground
+  height. The true scan's rays (terrain_scan) are hidden unless show_true_scan."""
+  term = base.observation_manager.get_term_cfg("actor", "height_scan").func
+  base.scene["terrain_scan"].cfg.debug_vis = show_true_scan
+  draw = base.update_visualizers
+
+  def update_visualizers(visualizer) -> None:
+    draw(visualizer)
+    if term.last_points is None:
+      return
+    radius = 0.5 * visualizer.meansize
+    for k in visualizer.get_env_indices(base.num_envs):
+      for point, source in zip(term.last_points[k].cpu().numpy(), term.last_source[k].tolist()):
+        visualizer.add_sphere(point, radius, SCAN_COLORS[source])
+
+  base.update_visualizers = update_visualizers
+
+
 def use_task_rewards(cfg, task: str) -> None:
   """Score the course with a training task's rewards, plus the sensors they read.
   The world and commands stay the course's. So do the policy inputs, except that a
@@ -451,6 +474,8 @@ def main() -> None:
                       help="Show this training task's rewards (the course and policy are unchanged; "
                            "the lane wall rewards are left out). -Noisy- tasks also feed the "
                            "policy their simulated elevation map instead of the true terrain scan")
+  parser.add_argument("--show-true-scan", action="store_true",
+                      help="With a -Noisy- task, also draw the true scan's rays (the critic's)")
   args = parser.parse_args()
   if not args.checkpoint.is_file():
     parser.error(f"Checkpoint not found: {args.checkpoint}")
@@ -485,6 +510,8 @@ def main() -> None:
     runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True,
                 map_location=dev)
     policy = runner.get_inference_policy(device=dev)
+    if actor_scan == "elevation_map":
+      show_actor_scan(env.unwrapped, args.show_true_scan)
     output = args.output or TRAINING / "logs" / "route_eval" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     evaluator = RouteEvaluation(env, policy, route, course, outbound, returning,
                                 output, args.max_seconds, record_metrics=not args.no_log,
