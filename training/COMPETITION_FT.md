@@ -32,7 +32,7 @@ checkpoints in `MyDrive/humanoid/logs/rsl_rl/competition_ft/`. Native command:
 python scripts/train_competition_ft.py \
   --init-student models/RPL/student/dagger/student_v4_2500.pt \
   --num-envs 256 --iterations 500 --rollout-steps 24 \
-  --segment-lengths 2.5,5,8,full --critic-warmup 25 \
+  --course-episode-s 40 --critic-warmup 25 \
   --rehearsal-demos /path/to/demos_2500.pt \
   --logger tensorboard --run-name course_transfer
 ```
@@ -54,7 +54,7 @@ Begin a mixed run from the five-map BC/DAgger student, such as
 `models/RPL/student/dagger/student_v4_2500.pt`. A course-only PPO checkpoint
 cannot resume as a mixed PPO run, because the critic input differs. Mixed PPO
 checkpoints must resume with `--terrain-mix mixed`, the same robot count, and
-the same route-length settings. `Mix/<terrain>/step_reward`,
+the same course episode duration. `Mix/<terrain>/step_reward`,
 `Mix/<terrain>/success_rate_step` (or `Mix/flat/fall_rate_step`), and prefixed episode reward terms expose the
 separate terrains in TensorBoard/W&B. Compare course success and each isolated
 skill against the starting student; equal environment exposure does not imply
@@ -68,16 +68,13 @@ fixed actor normalizer, reduced initial exploration, and conservative PPO
 settings; check isolated-terrain retention especially closely. The maze expert
 is not used.
 
-The route-length curriculum uses minimum arc lengths to the next waypoint:
-2.5 m, 5 m, 8 m, then the remaining one-way route. Each robot advances after
-two successful episodes at its current level and drops after three failures.
-Twenty percent of episodes revisit the previous level. Starts cover six course
-regions and both directions. Heading error grows with the level, eventually
-spanning the full circle. The timeout grows with the actual segment length,
-capped at 120 seconds. `route_curriculum/*`, `route_success/level_*`, and
-`route_success/<region>/<direction>` report progress. Curriculum levels are
-saved in every PPO checkpoint and restored when resuming with the same number
-of environments.
+Course robots spawn across six route regions, in either direction, with a
+random heading. The route follower commands velocity toward successive
+waypoints through the physical endpoint. Episodes end after the fixed
+`--course-episode-s` limit (40 seconds by default), a fall, or arrival at the
+physical endpoint. There is no course completion reward or length curriculum.
+`route_success/<region>/<direction>` is diagnostic only. Older course PPO
+checkpoints trained with the distance curriculum cannot resume in this setup.
 
 The first `--critic-warmup` updates keep the actor frozen while fitting the
 new critic. Every `model_N.pt` PPO checkpoint has a matching `student_N.pt`
@@ -86,11 +83,11 @@ for the existing route evaluator. Continue with:
 ```bash
 python scripts/train_competition_ft.py \
   --resume-ppo logs/rsl_rl/competition_ft/RUN/model_499.pt \
-  --num-envs 256 --iterations 200 --segment-lengths 2.5,5,8,full \
+  --num-envs 256 --iterations 200 --course-episode-s 40 \
   --rehearsal-demos /path/to/demos_2500.pt
 ```
 
-Keep the environment count and curriculum lengths on resume. Choose
+Keep the environment count and course episode duration on resume. Choose
 checkpoints by course success and isolated-terrain behaviour, not PPO reward
 alone.
 
@@ -98,7 +95,7 @@ alone.
 
 Training uses the evaluator's look-ahead, speed limits, and filtered forward
 speed/yaw feedback as batched GPU tensors. Waypoints determine velocity
-commands, segment resets, and curriculum progression; they do not contribute
+commands and endpoint resets; they do not contribute
 progress, cross-track, or arrival rewards. There is no time-cost reward.
 The policy learns from planar and yaw velocity tracking, a fall penalty, and
 the existing orientation, contact, slip, landing, joint, and action-smoothness

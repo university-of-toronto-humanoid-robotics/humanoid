@@ -93,7 +93,7 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
   if len(env_ids) == 0:
     return
   command = env.command_manager.get_term("twist")
-  command.advance_curriculum(env_ids)
+  command.record_previous_episode(env_ids)
   n = len(env_ids)
   bucket = torch.randint(command.spawn_group_count.numel(), (n,), device=env.device)
   column = (torch.rand(n, device=env.device) * command.spawn_group_count[bucket]).long()
@@ -102,10 +102,7 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
   reverse = torch.rand(n, device=env.device) < 0.5
   reverse = torch.where(points[:, 3] < 1.0, False, reverse)
   reverse = torch.where(points[:, 3] > float(_S[-1]) - 1.0, True, reverse)
-  # Increase heading difficulty along with route length. The final level still
-  # covers every orientation, as the evaluation route can begin facing away.
-  error_limit = command.heading_limits[command.level[env_ids]]
-  error = (torch.rand(n, device=env.device) * 2 - 1) * error_limit
+  error = (torch.rand(n, device=env.device) * 2 - 1) * math.pi
   idx = torch.searchsorted(command.route_s, points[:, 3].contiguous()).clamp(
     1, len(command.route_s) - 2)
   tangent = command.route_xy[idx + 1] - command.route_xy[idx - 1]
@@ -125,9 +122,7 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
 
 @dataclass(kw_only=True)
 class CourseRouteCommandCfg(UniformVelocityCommandCfg):
-  segment_lengths: tuple[float, ...] = (2.5, 5.0, 8.0, float(_S[-1]))
   arrival_radius: float = 0.25
-  short_route_probability: float = 0.20
 
   def build(self, env):
     return CourseRouteCommand(self, env)
@@ -149,8 +144,6 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.spawn_group_count = torch.as_tensor([len(g) for g in groups], device=self.device)
     self.waypoint_s = torch.as_tensor(_WAYPOINT_S, device=self.device)
     self.waypoint_xy = torch.as_tensor(_WAYPOINT_XY, device=self.device)
-    self.segment_lengths = torch.as_tensor(cfg.segment_lengths, device=self.device)
-    self.heading_limits = torch.linspace(0.4, math.pi, len(cfg.segment_lengths), device=self.device)
     self.course_start = torch.as_tensor(COURSE_START_XY, device=self.device, dtype=torch.float32)
     self.start_s = torch.zeros(self.num_envs, device=self.device)
     self.progress_s = torch.zeros_like(self.start_s)
@@ -166,88 +159,45 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.last_bucket = torch.zeros_like(self.spawn_bucket)
     self.last_reverse = torch.zeros_like(self.reverse)
     self.last_valid = torch.zeros_like(self.reverse)
-    self.level = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-    self.sampled_level = torch.zeros_like(self.level)
-    self.success_streak = torch.zeros_like(self.level)
-    self.failure_streak = torch.zeros_like(self.level)
-    self.episode_limit_steps = torch.full_like(self.level, 120 * 50)
     self.filtered_vx = torch.zeros_like(self.start_s)
     self.filtered_yaw = torch.zeros_like(self.start_s)
     self.filter_valid = torch.zeros_like(self.reverse)
-    self.last_sampled_level = torch.zeros_like(self.level)
 
   def create_gui(self, name, server, get_env_idx):
     del name, server, get_env_idx  # route commands must remain authoritative
 
-  def advance_curriculum(self, env_ids):
-    """Apply the previous episode's result before drawing a new start pose."""
+  def record_previous_episode(self, env_ids):
+    """Record endpoint arrival for diagnostics only."""
     fell = self._env.termination_manager.get_term("fell_over")[env_ids]
     success = self.arrived[env_ids] & ~fell
     self.last_success[env_ids] = success
     self.last_bucket[env_ids] = self.spawn_bucket[env_ids]
     self.last_reverse[env_ids] = self.reverse[env_ids]
     self.last_valid[env_ids] = self.active_episode[env_ids]
-    self.last_sampled_level[env_ids] = self.sampled_level[env_ids]
-    # Only the current mastery level changes it. Short rehearsal episodes keep
-    # earlier skills in the sample without accelerating promotion.
-    eligible = self.active_episode[env_ids] & (self.sampled_level[env_ids] == self.level[env_ids])
-    self.success_streak[env_ids] = torch.where(
-      eligible & success, self.success_streak[env_ids] + 1, 0)
-    self.failure_streak[env_ids] = torch.where(
-      eligible & ~success, self.failure_streak[env_ids] + 1, 0)
-    promote = self.success_streak[env_ids] >= 2
-    demote = self.failure_streak[env_ids] >= 3
-    self.level[env_ids] = (self.level[env_ids] + promote.long() - demote.long()).clamp(
-      0, len(self.cfg.segment_lengths) - 1)
-    self.success_streak[env_ids] = torch.where(promote | demote, 0, self.success_streak[env_ids])
-    self.failure_streak[env_ids] = torch.where(promote | demote, 0, self.failure_streak[env_ids])
-    short = (torch.rand(len(env_ids), device=self.device) < self.cfg.short_route_probability)
-    self.sampled_level[env_ids] = torch.where(short & (self.level[env_ids] > 0),
-                                              self.level[env_ids] - 1, self.level[env_ids])
 
   def set_starts(self, env_ids, start_s, reverse, spawn_xy, yaw, bucket):
     self.start_s[env_ids] = start_s
     self.progress_s[env_ids] = start_s
-    length = self.segment_lengths[self.sampled_level[env_ids]]
-    reverse_target = (start_s - length).clamp(min=0.0)
-    forward_target = (start_s + length).clamp(max=float(_S[-1]))
-    reverse_idx = (torch.searchsorted(self.waypoint_s, reverse_target.contiguous(), right=True) - 1).clamp(min=0)
-    forward_idx = torch.searchsorted(self.waypoint_s, forward_target.contiguous()).clamp(max=len(_WAYPOINT_S)-1)
-    self.goal_s[env_ids] = torch.where(reverse, self.waypoint_s[reverse_idx],
-                                      self.waypoint_s[forward_idx])
+    self.goal_s[env_ids] = torch.where(reverse, self.waypoint_s[0], self.waypoint_s[-1])
     next_forward = torch.searchsorted(self.waypoint_s, start_s.contiguous(), right=True)
     next_reverse = torch.searchsorted(self.waypoint_s, start_s.contiguous()) - 1
     self.next_waypoint[env_ids] = torch.where(
-      reverse, torch.maximum(next_reverse, reverse_idx),
-      torch.minimum(next_forward, forward_idx)).clamp(0, len(_WAYPOINT_S) - 1)
+      reverse, next_reverse, next_forward).clamp(0, len(_WAYPOINT_S) - 1)
     self.reverse[env_ids] = reverse
     self.arrived[env_ids] = False
     self.spawn_xy[env_ids] = spawn_xy
     self.spawn_yaw[env_ids] = yaw
     self.spawn_bucket[env_ids] = bucket
     self.active_episode[env_ids] = True
-    actual_length = (self.goal_s[env_ids] - start_s).abs()
-    timeout_s = (10.0 + actual_length / TEACHER_MIN_VX * 1.3).clamp(20.0, 120.0)
-    self.episode_limit_steps[env_ids] = torch.ceil(timeout_s / self._env.step_dt).long()
     self.filter_valid[env_ids] = False
 
   def curriculum_state(self):
-    state = {name: getattr(self, name).detach().cpu() for name in
-             ("level", "sampled_level", "success_streak", "failure_streak")}
-    state["segment_lengths"] = self.segment_lengths.detach().cpu()
-    return state
+    return {"mode": "fixed_time", "episode_length_s": self._env.cfg.episode_length_s}
 
   def restore_curriculum(self, state):
-    lengths = state.get("segment_lengths")
-    if lengths is not None and (lengths.shape != self.segment_lengths.shape or
-                                not torch.allclose(lengths, self.segment_lengths.cpu())):
-      raise ValueError("Course curriculum resume requires the original segment lengths")
-    for name in ("level", "sampled_level", "success_streak", "failure_streak"):
-      saved = state[name]
-      current = getattr(self, name)
-      if saved.shape != current.shape:
-        raise ValueError("Course curriculum resume requires the original environment count")
-      current.copy_(saved.to(device=self.device))
+    if (state.get("mode") != "fixed_time" or
+        state.get("episode_length_s") != self._env.cfg.episode_length_s):
+      raise ValueError("Course PPO resume requires the same fixed episode duration")
 
   def reset(self, env_ids):
     valid = self.last_valid[env_ids]
@@ -257,12 +207,6 @@ class CourseRouteCommand(UniformVelocityCommand):
     extras = super().reset(env_ids)
     if valid.any():
       extras["route_success/all"] = success[valid].float().mean().item()
-    extras["route_curriculum/mean_level"] = self.level.float().mean().item()
-    for i in range(len(self.cfg.segment_lengths)):
-      extras[f"route_curriculum/level_{i}_fraction"] = (self.level == i).float().mean().item()
-      mask = valid & (self.last_sampled_level[env_ids] == i)
-      if mask.any():
-        extras[f"route_success/level_{i}"] = success[mask].float().mean().item()
     names = ("door", "obstacles", "ramps", "flat", "stairs", "landing")
     for i, name in enumerate(names):
       for going_back, suffix in ((False, "outbound"), (True, "return")):
@@ -369,28 +313,21 @@ def course_fall(env):
   return env.termination_manager.get_term("fell_over").float()
 
 
-def course_segment_timeout(env):
-  command = env.command_manager.get_term("twist")
-  return env.episode_length_buf >= command.episode_limit_steps
-
-
 def course_ft_env_cfg(play: bool = False, num_envs: int = 1,
-                      segment_lengths: tuple[float, ...] = (2.5, 5.0, 8.0, float(_S[-1]))):
-  if not segment_lengths or any(length <= 0 for length in segment_lengths):
-    raise ValueError("Course segment lengths must be positive")
-  if tuple(sorted(segment_lengths)) != segment_lengths:
-    raise ValueError("Course segment lengths must be increasing")
+                      episode_length_s: float = 40.0):
+  if episode_length_s <= 0:
+    raise ValueError("Course episode duration must be positive")
   cfg = add_student_observations(g1_course_heightmap_env_cfg(play=True), "corrupted")
   cfg.scene.num_envs = num_envs
   cfg.sim.njmax = 2048  # CAD course exceeded the inherited 1500 constraint rows.
-  cfg.episode_length_s = 120.0
+  cfg.episode_length_s = episode_length_s
   cfg.events["reset_base"] = EventTermCfg(func=reset_course_route, mode="reset")
   ranges = deepcopy(cfg.commands["twist"].ranges)
   ranges.heading = None
   cfg.commands["twist"] = CourseRouteCommandCfg(
     entity_name="robot", resampling_time_range=(1e8, 1e8),
     heading_command=False, rel_standing_envs=0.0,
-    ranges=ranges, segment_lengths=segment_lengths,
+    ranges=ranges,
   )
   cfg.rewards["track_linear_velocity"] = RewardTermCfg(
     func=course_horizontal_velocity, weight=5.0)
@@ -398,8 +335,6 @@ def course_ft_env_cfg(play: bool = False, num_envs: int = 1,
     func=course_angular_velocity, weight=5.0)
   cfg.rewards["is_terminated"] = RewardTermCfg(func=course_fall, weight=-500.0)
   cfg.terminations["route_arrived"] = TerminationTermCfg(func=route_arrived)
-  cfg.terminations["route_segment_timeout"] = TerminationTermCfg(
-    func=course_segment_timeout, time_out=True)
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (ContactSensorCfg(
     name="course_body_contact",
     primary=ContactMatch(mode="body", pattern=r"^(pelvis|torso_link|.*(shoulder|elbow|wrist).*link)$",

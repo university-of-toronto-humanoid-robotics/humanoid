@@ -23,7 +23,6 @@ from g1_comp.student_mapping.observation import StudentMapCfg
 from g1_comp.env_cfgs import g1_flat_heightmap_env_cfg
 from g1_comp.rpl import rpl_env_cfg
 from evaluation.student_course import add_student_observations
-from evaluation.route import build_paths, load_route, CourseMap
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_runner_cls
@@ -66,11 +65,8 @@ def main():
   parser.add_argument("--rollout-steps", type=int, default=24)
   parser.add_argument("--mini-batches", type=int, default=4)
   parser.add_argument("--save-every", type=int, default=100)
-  parser.add_argument("--segment-length", type=float, default=2.5,
-                      help="First curriculum stage in metres (default 2.5)")
-  parser.add_argument("--segment-lengths", type=str,
-                      help="Comma-separated curriculum distances, ending in 'full'; "
-                           "for example 2.5,5,8,full")
+  parser.add_argument("--course-episode-s", type=float, default=40.0,
+                      help="Fixed course episode time limit in seconds")
   parser.add_argument("--critic-warmup", type=int, default=25,
                       help="Initial PPO updates with the actor frozen (new student runs)")
   parser.add_argument("--rehearsal-demos", type=Path,
@@ -90,24 +86,10 @@ def main():
     parser.error(f"Checkpoint not found: {path}")
   if args.device.startswith("cuda") and not torch.cuda.is_available():
     parser.error("CUDA device requested but PyTorch cannot see a GPU")
-  if args.segment_length <= 0:
-    parser.error("--segment-length must be positive")
+  if args.course_episode_s <= 0:
+    parser.error("--course-episode-s must be positive")
   if args.critic_warmup < 0 or args.rehearsal_weight < 0 or args.rehearsal_batch < 1:
     parser.error("Invalid critic warmup or rehearsal setting")
-  route_length = build_paths(load_route(), CourseMap.load())[0].length
-  if args.segment_lengths:
-    try:
-      lengths = tuple(route_length if part.strip() == "full" else float(part)
-                      for part in args.segment_lengths.split(","))
-    except ValueError as exc:
-      parser.error(f"Invalid --segment-lengths: {exc}")
-  else:
-    lengths = (args.segment_length, args.segment_length * 2,
-               args.segment_length * 3.2, route_length)
-  if (not lengths or lengths[-1] != route_length or
-      any(not 0 < value <= route_length for value in lengths) or
-      tuple(sorted(set(lengths))) != lengths):
-    parser.error("Curriculum lengths must increase and end in 'full'")
   if args.rehearsal_demos and not args.rehearsal_demos.is_file():
     parser.error(f"Rehearsal demos not found: {args.rehearsal_demos}")
   if args.terrain_mix == "mixed":
@@ -125,8 +107,12 @@ def main():
     if (saved_mix == "mixed" and
         set(previous["infos"]["terrain_mix"]) != set(EXPERTS)):
       parser.error("This mixed PPO checkpoint has a different expert terrain set")
+    route_state = (previous.get("infos") or {}).get("route_curriculum", {})
+    if (route_state.get("mode") != "fixed_time" or
+        route_state.get("episode_length_s") != args.course_episode_s):
+      parser.error("PPO checkpoint requires the same fixed-time course setup")
 
-  cfg = course_ft_env_cfg(num_envs=counts["course"], segment_lengths=lengths)
+  cfg = course_ft_env_cfg(num_envs=counts["course"], episode_length_s=args.course_episode_s)
   agent = course_ft_runner_cfg()
   if args.terrain_mix == "mixed":
     # The existing critic groups differ among tasks. The same student input
@@ -183,7 +169,7 @@ def main():
       command = env.command_manager.get_term("twist")
       command.active_episode[:] = False
       wrapped.reset()  # respawn using the restored route curriculum
-    print(f"[INFO] Training mix: {counts}; course curriculum: {lengths}; initial actor-frozen updates: "
+    print(f"[INFO] Training mix: {counts}; course episode: {args.course_episode_s}s; initial actor-frozen updates: "
           f"{runner.alg.warmup_remaining}; rehearsal: {runner.alg.rehearsal_path}", flush=True)
     runner.learn(args.iterations)
     final = run_dir / f"model_{runner.current_learning_iteration}.pt"
