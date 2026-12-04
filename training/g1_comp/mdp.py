@@ -35,6 +35,21 @@ def arm_pose_deviation(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> tor
   )
 
 
+def wall_contact_penalty(
+  env: ManagerBasedRlEnv, sensor_name: str, force_threshold: float = 10.0
+) -> torch.Tensor:
+  """Fraction of recent physics substeps with a robot-to-wall contact.
+
+  The sensor targets only lane walls and door leaves, leaving intended stair,
+  ramp, beam, and floor contacts unpenalized. A small force threshold ignores
+  incidental noise.
+  """
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.force_history is not None
+  force = torch.linalg.vector_norm(sensor.data.force_history, dim=-1)
+  return (force > force_threshold).any(dim=1).float().mean(dim=1)
+
+
 def foot_clearance(env: ManagerBasedRlEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
   """Height of each foot above the highest ground point under its sole. [B, F]
 
@@ -265,12 +280,15 @@ def maze_wall_proximity(
   safe_margin: float = 0.12,
   body_radius: float = 0.12,
   fixed_level: int | None = None,
+  columns: tuple[int, ...] | None = None,
 ) -> torch.Tensor:
   """Penalty inside a finite clearance margin from the maze's side walls.
 
   Sample the pelvis, hips, knees and elbows. The minimum lateral clearance is
   measured to the straight walls, doorway jambs, and open door leaves in the current tile.
   Beyond the margin the penalty is exactly zero, so extra distance is not paid.
+  In a world with other lanes too, `columns` gives the maze's terrain columns
+  (robots elsewhere get zero).
   """
   terrain = env.scene.terrain
   assert terrain is not None and terrain.env_origins is not None
@@ -303,7 +321,10 @@ def maze_wall_proximity(
       leaf_distance = torch.sqrt((local_x - (ax + along * dx)).square() + (y - (ay + along * dy)).square())
       clearance = torch.minimum(clearance, leaf_distance - body_radius - worlds.MAZE_LEAF_THICKNESS / 2)
   closest = clearance.amin(dim=1)
-  return torch.square(torch.relu((safe_margin - closest) / safe_margin))
+  penalty = torch.square(torch.relu((safe_margin - closest) / safe_margin))
+  if columns is not None:
+    penalty = penalty * torch.isin(terrain.terrain_types, torch.tensor(columns, device=penalty.device))
+  return penalty
 
 
 # --- Crouch command and arm override -----------------------------------------

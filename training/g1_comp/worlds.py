@@ -138,6 +138,9 @@ class _Tile:
 
   def __init__(self, spec: mujoco.MjSpec, yc: float, w: float, beam_group: int = 0):
     self.spec, self.body = spec, spec.body("terrain")
+    # Walls and door leaves go in a named subtree, so a contact sensor can tell
+    # them from the floor, stairs, ramps and beams (wall_contact reward).
+    self.wall_body = spec.body("lane_walls") or self.body.add_body(name="lane_walls")
     self.yc, self.w = yc, w
     self.beam_group = beam_group
     self.geoms: list[TerrainGeometry] = []
@@ -148,7 +151,7 @@ class _Tile:
     return self.yc - self.w / 2 - 0.05, self.yc + self.w / 2 + 0.05
 
   def box(self, kind: str, x0: float, x1: float, y0: float, y1: float, top: float, shade: float = 1.0) -> None:
-    geom = self.body.add_geom(
+    geom = (self.wall_body if kind == "wall" else self.body).add_geom(
       type=mujoco.mjtGeom.mjGEOM_BOX,
       size=((x1 - x0) / 2, (y1 - y0) / 2, (top - _BOTTOM) / 2),
       pos=((x0 + x1) / 2, (y0 + y1) / 2, (top + _BOTTOM) / 2),
@@ -158,7 +161,7 @@ class _Tile:
   def panel(self, a: tuple[float, float], b: tuple[float, float], top: float) -> None:
     """A thin, upright collision panel, like the course's swung-open door leaf."""
     yaw = math.atan2(b[1] - a[1], b[0] - a[0])
-    geom = self.body.add_geom(
+    geom = self.wall_body.add_geom(
       type=mujoco.mjtGeom.mjGEOM_BOX,
       size=(math.dist(a, b) / 2, MAZE_LEAF_THICKNESS / 2, (top - _BOTTOM) / 2),
       pos=((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (top + _BOTTOM) / 2),
@@ -449,6 +452,28 @@ class MazeTerrainCfg(SubTerrainCfg):
 def maze_world_cfg(preview_start_only: bool = False) -> TerrainGeneratorCfg:
   """Curriculum of winding corridors; ramps and beams, with no stairs."""
   return _lanes({"maze": MazeTerrainCfg(preview_start_only=preview_start_only)}, 11)
+
+
+def open_maze_world_cfg(columns: dict[str, int]) -> TerrainGeneratorCfg:
+  """Open's lanes and the maze in one world: `columns` gives the number of columns
+  of each kind (mixed, stairs, ramps, maze), in that order. Keep the total odd
+  (see _lanes)."""
+  world = open_world_cfg(beam_group=1)
+  world.sub_terrains["maze"] = MazeTerrainCfg()
+  for kind, count in columns.items():
+    # mjlab normalizes in place (so it must be a float); these are column counts.
+    world.sub_terrains[kind].proportion = float(count)
+  world.num_cols = sum(columns.values())
+  return world
+
+
+def curriculum_columns(world: TerrainGeneratorCfg, kind: str) -> tuple[int, ...]:
+  """The columns mjlab's curriculum layout gives to one sub-terrain kind."""
+  weights = np.array([t.proportion for t in world.sub_terrains.values()], dtype=np.float64)
+  bounds = np.cumsum(weights / weights.sum())
+  index = list(world.sub_terrains).index(kind)
+  return tuple(c for c in range(world.num_cols)
+               if int(np.min(np.where(c / world.num_cols + 0.001 < bounds)[0])) == index)
 
 
 def rough_world_cfg() -> TerrainGeneratorCfg:

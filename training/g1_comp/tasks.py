@@ -45,6 +45,7 @@ from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.terrains import TerrainGeneratorCfg
 from src.assets.robots.unitree_g1.g1_constants import FULL_COLLISION
@@ -621,6 +622,82 @@ def open_maze_heightmap_v2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 def open_maze_heightmap_v2_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   cfg = open_heightmap_ppo_runner_cfg()
   cfg.experiment_name = "g1_open_maze_heightmap_v2"
+  return cfg
+
+
+# --- Noisy v3: the v2 rewards with the student elevation map on the actor ---------
+V3_HIP_POSE_WEIGHT = -0.1  # v2: -0.5. 10992's splayed hips (~0.4-0.7 rad) cost -0.14/s, not -0.71/s
+WALL_CONTACT_WEIGHT = -3.0  # any robot-to-wall contact (kartik/rpl), so walls aren't used for support
+# Mixed-Noisy-HeightMap-v3: columns of each kind, odd in total (worlds._lanes), maze last.
+V3_MIXED_COLUMNS = {"mixed": 4, "stairs": 5, "ramps": 2, "maze": 4}
+
+
+def _noisy_v3(cfg: ManagerBasedRlEnvCfg) -> ManagerBasedRlEnvCfg:
+  """v2 -> v3: a softer hip pose penalty and a wall contact penalty, and the actor's
+  height scan comes from the student elevation map (kartik/rpl's StudentHeightMap:
+  head-LiDAR visibility, memory, 3 Hz updates, foot/inpaint fill, height and pose
+  noise) as a single 693-value scan. The critic keeps the true terrain scan, so the
+  inputs stay 791 (actor) and 806 (critic) and v2 checkpoints load unchanged."""
+  from .student_mapping.observation import attach_student_map
+
+  cfg.rewards["hip_pose"].weight = V3_HIP_POSE_WEIGHT
+  assert cfg.scene.sensors is not None
+  cfg.scene.sensors += (ContactSensorCfg(
+    name="wall_contact",
+    primary=ContactMatch(mode="subtree", pattern="pelvis", entity="robot"),
+    secondary=ContactMatch(mode="subtree", pattern="lane_walls"),
+    fields=("found", "force"),
+    reduce="maxforce",
+    history_length=4,
+  ),)
+  cfg.rewards["wall_contact"] = RewardTermCfg(
+    func=mdp.wall_contact_penalty,
+    weight=WALL_CONTACT_WEIGHT,
+    params={"sensor_name": "wall_contact", "force_threshold": 10.0},
+  )
+  cfg = attach_student_map(cfg)
+  # Step-over beams are geom group 1 here; the true scan sees them too.
+  next(s for s in cfg.scene.sensors if s.name == "student_map_probe").include_geom_groups = (0, 1)
+  return cfg
+
+
+def open_noisy_heightmap_v3_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  return _noisy_v3(open_heightmap_v2_env_cfg(play=play))
+
+
+def open_maze_noisy_heightmap_v3_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  return _noisy_v3(open_maze_heightmap_v2_env_cfg(play=play))
+
+
+def mixed_noisy_heightmap_v3_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Open-HeightMap-v2's lanes and the maze in one world (V3_MIXED_COLUMNS), so
+  stairs and doors are trained together instead of one after the other. Robots
+  on maze columns follow the maze route and get its wall proximity penalty;
+  the rest get Open's lane commands. Playback is the Open task (watch doors with
+  G1-Open-Maze-Noisy-HeightMap-v3): random play tiles have no fixed columns."""
+  if play:
+    return open_noisy_heightmap_v3_env_cfg(play=True)
+  cfg = open_heightmap_v2_env_cfg()
+  world = worlds.open_maze_world_cfg(V3_MIXED_COLUMNS)
+  _use_world(cfg, world, play)
+  maze_columns = worlds.curriculum_columns(world, "maze")
+  twist = cfg.commands["twist"]
+  assert isinstance(twist, lanes.LaneVelocityCommandCfg)
+  cfg.commands["twist"] = lanes.OpenMazeVelocityCommandCfg(
+    **{f.name: getattr(twist, f.name) for f in dataclasses.fields(twist)},
+    num_rows=world.num_rows,
+    tile_length=world.size[0],
+    maze_columns=maze_columns,
+  )
+  wall = open_maze_heightmap_env_cfg().rewards["wall_proximity"]
+  wall.params = {**wall.params, "columns": maze_columns}
+  cfg.rewards["wall_proximity"] = wall
+  return _noisy_v3(cfg)
+
+
+def noisy_heightmap_v3_ppo_runner_cfg(experiment_name: str) -> RslRlOnPolicyRunnerCfg:
+  cfg = open_heightmap_ppo_runner_cfg()
+  cfg.experiment_name = experiment_name
   return cfg
 
 
