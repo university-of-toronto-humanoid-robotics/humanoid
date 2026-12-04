@@ -156,6 +156,40 @@ the course's ramp layouts, and diagonal and V beams; the maze has none of them.
 The look-ahead patches feed rewards only; the policy still sees beams and
 steps in its height scan.
 
+### Noisy elevation map (v3)
+
+`G1-Open-Noisy-HeightMap-v3`, `G1-Open-Maze-Noisy-HeightMap-v3` and
+`G1-Mixed-Noisy-HeightMap-v3` are the v2 tasks with the actor's 693-value scan
+taken from a simulated elevation map instead of the true terrain with ±2 cm noise
+([student_mapping/observation.py](g1_comp/student_mapping/observation.py), from `kartik/rpl`,
+whose `student_mapping/README.md` has its calibration against a ROS capture).
+It covers what the head LiDAR can see, remembers it, updates at 3 Hz,
+fills unseen cells from the feet or by inpainting, and adds height and pose
+noise: about 7 cm mean error against the true scan, close to the ROS map.
+It is a single scan, not a history, so the inputs stay 791/806 and the
+checkpoints run on `walk_controller` unchanged. The critic keeps the true scan.
+
+Rewards are v2's with two changes: `hip_pose` −0.5 → −0.1, since
+`model_10992`'s wide hips (0.4–0.7 rad roll and yaw on stairs) are what
+let it go down stairs, and `wall_contact` (−3, from `kartik/rpl`) for any
+robot-to-wall contact. Wall geoms are now in a `lane_walls` body for its sensor.
+
+`G1-Mixed-Noisy-HeightMap-v3` puts Open-v2's lanes and the maze in one world
+(15 columns: 4 mixed, 5 stairs, 2 ramps, 4 maze), so stairs and doors are
+trained together rather than one after the other. Robots on the maze columns
+follow the maze route and get its `wall_proximity` penalty; the others get
+Open-v2's lane commands. Its playback is the Open task; watch doors with
+`G1-Open-Maze-Noisy-HeightMap-v3`. From `training/`:
+
+```bash
+python scripts/train.py G1-Mixed-Noisy-HeightMap-v3 \
+  --from models/g1_open_heightmap/model_10992.pt --env.scene.num-envs 2040
+```
+
+Use a multiple of 15 robots, so every column gets the same number. The map adds
+a 51 × 51 ray probe and a 100 × 100 map per robot, so measure GPU memory with a
+small run before raising the count.
+
 The policy layout is the same as `G1-Open-HeightMap` (791 actor inputs, 806 critic
 inputs, 29 actions), so its checkpoints can be loaded directly for inspection or
 fine-tuning. In either Colab notebook, select `G1-Open-Maze-HeightMap` as the task;
@@ -399,6 +433,7 @@ What's in `training/models/` now:
 | `models/g1_walk/model_<N>.pt` (N = 500 … 12400) | `Unitree-G1-Flat` | Unitree's flat walking demo. The early ones show how learning progresses |
 | `models/best_g1_flat_heightmap/model_1999.pt` | `G1-Flat-HeightMap` | Earlier flat walking policy with the 693-point height map |
 | `models/best_g1_rough_heightmap/model_5996.pt` | `G1-Rough-HeightMap` | Earlier rough-terrain policy; default for the route evaluator |
+| `models/g1_mixed_noisy_heightmap_v3/model_13200.pt` | `G1-Mixed-Noisy-HeightMap-v3` | 10992 fine-tuned for 2,208 of 5,000 iterations (510 robots) with the actor reading the noisy elevation map. Same 791-input layout as 10992, so it runs on the walk controller |
 
 What a training run's folder holds:
 - `<experiment>` is the task's configured log name, for example `flat`, `open`,

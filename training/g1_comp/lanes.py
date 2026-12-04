@@ -335,6 +335,52 @@ class MazeVelocityCommand(LaneVelocityCommand):
     self.vel_command_b[:, 2] = torch.where(visible, (2.0 * self.heading_error).clamp(-1.0, 1.0), 0.0)
 
 
+@dataclass(kw_only=True)
+class OpenMazeVelocityCommandCfg(MazeVelocityCommandCfg):
+  """Maze route commands on the maze's columns, Open lane commands on the rest."""
+
+  maze_columns: tuple[int, ...] = ()
+
+  def build(self, env: ManagerBasedRlEnv) -> OpenMazeVelocityCommand:
+    return OpenMazeVelocityCommand(self, env)
+
+
+class OpenMazeVelocityCommand(MazeVelocityCommand):
+  """A robot's column (its terrain type) is fixed in curriculum training, so each
+  robot always gets one kind of command. The lane settings (ranges, standing and
+  heading shares, turning on the spot) come from this cfg; the maze part ignores them."""
+
+  cfg: OpenMazeVelocityCommandCfg
+
+  def __init__(self, cfg: OpenMazeVelocityCommandCfg, env: ManagerBasedRlEnv):
+    super().__init__(cfg, env)
+    self.maze_columns = torch.tensor(cfg.maze_columns, device=self.device, dtype=torch.long)
+
+  def on_maze(self) -> torch.Tensor:
+    assert self.terrain is not None
+    return torch.isin(self.terrain.terrain_types, self.maze_columns)
+
+  def _resample_command(self, env_ids: torch.Tensor) -> None:
+    LaneVelocityCommand._resample_command(self, env_ids)
+    maze = env_ids[self.on_maze()[env_ids]]
+    if len(maze):
+      MazeVelocityCommand._resample_command(self, maze)
+      self.turning[maze] = False
+
+  def _update_command(self) -> None:
+    LaneVelocityCommand._update_command(self)
+    lane_vel = self.vel_command_b.clone()
+    lane_heading = self.heading_target.clone()
+    lane_error = self.heading_error.clone()
+    # The maze update writes every robot's command and heading target; put the
+    # lane robots' own back (their heading target must persist between steps).
+    MazeVelocityCommand._update_command(self)
+    lane = ~self.on_maze()
+    self.vel_command_b[lane] = lane_vel[lane]
+    self.heading_target[lane] = lane_heading[lane]
+    self.heading_error[lane] = lane_error[lane]
+
+
 def mark_start(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None) -> None:
   """Reset event (after the robot is placed): remember where each robot started."""
   # From the joint state just written by the reset: body positions (root_link_pos_w)

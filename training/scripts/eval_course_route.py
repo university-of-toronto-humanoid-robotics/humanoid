@@ -6,6 +6,7 @@ From training/:
   python scripts/eval_course_route.py --device cpu   # default: cuda:0 when available
   python scripts/eval_course_route.py --start C2     # spawn on a route waypoint
   python scripts/eval_course_route.py --task G1-Open-Maze-HeightMap-v2   # show that task's rewards
+  python scripts/eval_course_route.py --task G1-Mixed-Noisy-HeightMap-v3  # + the noisy map as the actor's scan
 """
 
 from __future__ import annotations
@@ -41,10 +42,20 @@ from mjlab.viewer.base import VerbosityLevel
 
 TRAINING = Path(__file__).resolve().parents[1]
 TASK = "G1-Course-HeightMap"
-# --task: whose rewards the course shows. Same policy layout as TASK.
+# --task: whose rewards the course shows. Same policy layout as TASK. The -Noisy-
+# tasks also give the actor their scan (the simulated elevation map).
 REWARD_TASKS = ("G1-Course-HeightMap", "G1-Rough-HeightMap", "G1-Open-HeightMap",
-                "G1-Open-HeightMap-v2", "G1-Open-Maze-HeightMap", "G1-Open-Maze-HeightMap-v2")
-MAZE_ONLY_REWARDS = ("wall_proximity",)  # measured against the maze tile's walls
+                "G1-Open-HeightMap-v2", "G1-Open-Maze-HeightMap", "G1-Open-Maze-HeightMap-v2",
+                "G1-Open-Noisy-HeightMap-v3", "G1-Open-Maze-Noisy-HeightMap-v3",
+                "G1-Mixed-Noisy-HeightMap-v3")
+# Measured against the generated lanes' walls (maze geometry, the lane_walls body),
+# which the course doesn't have: left out, with their sensors.
+LANE_ONLY_REWARDS = ("wall_proximity", "wall_contact")
+LANE_ONLY_SENSORS = ("wall_contact",)
+# Elevation-map scan in the viewer, by where each point's height came from.
+SCAN_COLORS = ((0.1, 0.9, 0.3, 0.9),   # observed by the map
+               (1.0, 0.6, 0.1, 0.9),   # unseen near the feet: the lower foot's height
+               (0.75, 0.3, 1.0, 0.9))  # unseen farther out: inpainted
 DEFAULT_CHECKPOINT = TRAINING / "models" / "best_g1_rough_heightmap" / "model_5996.pt"
 
 
@@ -193,6 +204,7 @@ class RouteEvaluation:
     summary = {
       "status": status,
       "checkpoint": str(self.checkpoint),
+      "actor_scan": self.actor_scan,
       "route": str(self.route_path),
       "start": self.start_id,
       "time_s": round(self.step_count * self.base.step_dt, 3),
@@ -405,14 +417,37 @@ class NativeRouteViewer(NativeMujocoViewer):
     self.evaluator.reset_trial()
 
 
+def show_actor_scan(base, show_true_scan: bool) -> None:
+  """Draw the elevation-map scan the policy reads (SCAN_COLORS), at the map's ground
+  height. The true scan's rays (terrain_scan) are hidden unless show_true_scan."""
+  term = base.observation_manager.get_term_cfg("actor", "height_scan").func
+  base.scene["terrain_scan"].cfg.debug_vis = show_true_scan
+  draw = base.update_visualizers
+
+  def update_visualizers(visualizer) -> None:
+    draw(visualizer)
+    if term.last_points is None:
+      return
+    radius = 0.5 * visualizer.meansize
+    for k in visualizer.get_env_indices(base.num_envs):
+      for point, source in zip(term.last_points[k].cpu().numpy(), term.last_source[k].tolist()):
+        visualizer.add_sphere(point, radius, SCAN_COLORS[source])
+
+  base.update_visualizers = update_visualizers
+
+
 def use_task_rewards(cfg, task: str) -> None:
   """Score the course with a training task's rewards, plus the sensors they read.
-  Display only: the world, commands and policy inputs stay the course's."""
+  The world and commands stay the course's. So do the policy inputs, except that a
+  task whose actor scan is the simulated elevation map (StudentHeightMap) brings it."""
   source = load_env_cfg(task, play=True)
-  cfg.rewards = {k: v for k, v in source.rewards.items() if k not in MAZE_ONLY_REWARDS}
+  cfg.rewards = {k: v for k, v in source.rewards.items() if k not in LANE_ONLY_REWARDS}
   have = {s.name for s in cfg.scene.sensors}
-  extra = tuple(s for s in source.scene.sensors if s.name not in have)
+  extra = tuple(s for s in source.scene.sensors if s.name not in have and s.name not in LANE_ONLY_SENSORS)
   cfg.scene.sensors += extra
+  actor_scan = source.observations["actor"].terms["height_scan"]
+  if any(s.name == "student_map_probe" for s in extra):
+    cfg.observations["actor"].terms["height_scan"] = actor_scan
   if any("beam" in s.name for s in extra):
     # Beam-only rays see geom group 1, as in the Open/Maze worlds; the policy's
     # scan and the foot-ground rays keep seeing the beams too.
@@ -437,7 +472,10 @@ def main() -> None:
                            "the route, and follow the route from there")
   parser.add_argument("--task", choices=REWARD_TASKS, default=TASK,
                       help="Show this training task's rewards (the course and policy are unchanged; "
-                           "the maze wall reward is left out)")
+                           "the lane wall rewards are left out). -Noisy- tasks also feed the "
+                           "policy their simulated elevation map instead of the true terrain scan")
+  parser.add_argument("--show-true-scan", action="store_true",
+                      help="With a -Noisy- task, also draw the true scan's rays (the critic's)")
   args = parser.parse_args()
   if not args.checkpoint.is_file():
     parser.error(f"Checkpoint not found: {args.checkpoint}")
@@ -452,6 +490,9 @@ def main() -> None:
   cfg = load_env_cfg(TASK, play=True)
   if args.task != TASK:
     use_task_rewards(cfg, args.task)
+  actor_scan = getattr(cfg.observations["actor"].terms["height_scan"].func, "__name__", "")
+  actor_scan = "elevation_map" if actor_scan == "StudentHeightMap" else "true_terrain"
+  print(f"Actor height scan: {actor_scan}")
   start_s = 0.0
   if args.start != "S":  # S keeps the task's own spawn, facing -x
     try:
@@ -469,11 +510,14 @@ def main() -> None:
     runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True,
                 map_location=dev)
     policy = runner.get_inference_policy(device=dev)
+    if actor_scan == "elevation_map":
+      show_actor_scan(env.unwrapped, args.show_true_scan)
     output = args.output or TRAINING / "logs" / "route_eval" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     evaluator = RouteEvaluation(env, policy, route, course, outbound, returning,
                                 output, args.max_seconds, record_metrics=not args.no_log,
                                 start_id=args.start, start_s=start_s)
     evaluator.checkpoint = args.checkpoint.resolve()
+    evaluator.actor_scan = actor_scan
     evaluator.route_path = args.route.resolve()
     try:
       if args.viewer == "viser":
