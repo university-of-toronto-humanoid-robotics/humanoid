@@ -17,8 +17,12 @@ import torch
 
 import _setup  # noqa: F401
 from g1_comp.course_ft import TASK, course_ft_env_cfg, course_ft_runner_cfg
+from g1_comp.course_ft_mixed import EXPERTS, MixedCourseVecEnv, split_env_counts
 from g1_comp.student_actor import TemporalStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
+from g1_comp.env_cfgs import g1_flat_heightmap_env_cfg
+from g1_comp.rpl import rpl_env_cfg
+from evaluation.student_course import add_student_observations
 from evaluation.route import build_paths, load_route, CourseMap
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
@@ -55,6 +59,8 @@ def main():
   source.add_argument("--init-student", type=Path)
   source.add_argument("--resume-ppo", type=Path)
   parser.add_argument("--num-envs", type=int, default=256)
+  parser.add_argument("--terrain-mix", choices=("course", "mixed"), default="course",
+                      help="mixed: 50%% course and 10%% each of five expert terrains")
   parser.add_argument("--iterations", type=int, default=500,
                       help="Additional PPO iterations when resuming")
   parser.add_argument("--rollout-steps", type=int, default=24)
@@ -104,9 +110,28 @@ def main():
     parser.error("Curriculum lengths must increase and end in 'full'")
   if args.rehearsal_demos and not args.rehearsal_demos.is_file():
     parser.error(f"Rehearsal demos not found: {args.rehearsal_demos}")
+  if args.terrain_mix == "mixed":
+    try:
+      counts = split_env_counts(args.num_envs)
+    except ValueError as exc:
+      parser.error(str(exc))
+  else:
+    counts = {"course": args.num_envs}
+  if args.resume_ppo:
+    previous = torch.load(args.resume_ppo, map_location="cpu", weights_only=False)
+    saved_mix = "mixed" if "terrain_mix" in (previous.get("infos") or {}) else "course"
+    if saved_mix != args.terrain_mix:
+      parser.error(f"PPO checkpoint uses {saved_mix} terrain mix; requested {args.terrain_mix}")
+    if (saved_mix == "mixed" and
+        set(previous["infos"]["terrain_mix"]) != set(EXPERTS)):
+      parser.error("This mixed PPO checkpoint has a different expert terrain set")
 
-  cfg = course_ft_env_cfg(num_envs=args.num_envs, segment_lengths=lengths)
+  cfg = course_ft_env_cfg(num_envs=counts["course"], segment_lengths=lengths)
   agent = course_ft_runner_cfg()
+  if args.terrain_mix == "mixed":
+    # The existing critic groups differ among tasks. The same student input
+    # works everywhere and leaves the shared actor/checkpoint layout intact.
+    agent.obs_groups["critic"] = ("student",)
   agent.num_steps_per_env = args.rollout_steps
   agent.algorithm.num_mini_batches = args.mini_batches
   agent.save_interval = args.save_every
@@ -116,9 +141,19 @@ def main():
   stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
   run_dir = Path("logs/rsl_rl/competition_ft") / f"{stamp}_{args.run_name}"
   run_dir.mkdir(parents=True, exist_ok=False)
-  env = ManagerBasedRlEnv(cfg=cfg, device=args.device)
+  parts = {}
   try:
-    wrapped = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
+    env = ManagerBasedRlEnv(cfg=cfg, device=args.device)
+    parts["course"] = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
+    for feature in EXPERTS if args.terrain_mix == "mixed" else ():
+      base = (g1_flat_heightmap_env_cfg() if feature == "flat"
+              else rpl_env_cfg(feature))
+      expert_cfg = add_student_observations(base, "corrupted")
+      expert_cfg.scene.num_envs = counts[feature]
+      expert_env = ManagerBasedRlEnv(cfg=expert_cfg, device=args.device)
+      parts[feature] = RslRlVecEnvWrapper(expert_env, clip_actions=agent.clip_actions)
+    wrapped = (MixedCourseVecEnv(parts) if args.terrain_mix == "mixed"
+               else parts["course"])
     obs = wrapped.get_observations()
     if obs["student"].shape[-1] != TemporalStudentActor.OBS_DIM or wrapped.num_actions != 29:
       raise ValueError("Competition-FT observation/action contract changed")
@@ -132,7 +167,6 @@ def main():
         rehearsal_batch=args.rehearsal_batch,
       )
     else:
-      previous = torch.load(args.resume_ppo, map_location="cpu", weights_only=False)
       transfer = previous.get("course_transfer", {})
       demos = args.rehearsal_demos or (Path(transfer["rehearsal_path"])
                                         if transfer.get("rehearsal_path") else None)
@@ -149,14 +183,15 @@ def main():
       command = env.command_manager.get_term("twist")
       command.active_episode[:] = False
       wrapped.reset()  # respawn using the restored route curriculum
-    print(f"[INFO] Course curriculum: {lengths}; initial actor-frozen updates: "
+    print(f"[INFO] Training mix: {counts}; course curriculum: {lengths}; initial actor-frozen updates: "
           f"{runner.alg.warmup_remaining}; rehearsal: {runner.alg.rehearsal_path}", flush=True)
     runner.learn(args.iterations)
     final = run_dir / f"model_{runner.current_learning_iteration}.pt"
     export_student(final, run_dir / f"student_{runner.current_learning_iteration}.pt")
     print(f"[INFO] PPO: {final}\n[INFO] Route evaluator: {run_dir / f'student_{runner.current_learning_iteration}.pt'}")
   finally:
-    env.close()
+    for part in parts.values():
+      part.close()
 
 
 if __name__ == "__main__":

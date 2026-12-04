@@ -154,13 +154,10 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.course_start = torch.as_tensor(COURSE_START_XY, device=self.device, dtype=torch.float32)
     self.start_s = torch.zeros(self.num_envs, device=self.device)
     self.progress_s = torch.zeros_like(self.start_s)
-    self.reward_s = torch.zeros_like(self.start_s)
     self.goal_s = torch.zeros_like(self.start_s)
     self.next_waypoint = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-    self.delta_s = torch.zeros_like(self.start_s)
     self.reverse = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
     self.arrived = torch.zeros_like(self.reverse)
-    self.cross_track = torch.zeros_like(self.start_s)
     self.spawn_xy = torch.zeros(self.num_envs, 2, device=self.device)
     self.spawn_yaw = torch.zeros_like(self.start_s)
     self.spawn_bucket = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
@@ -211,7 +208,6 @@ class CourseRouteCommand(UniformVelocityCommand):
   def set_starts(self, env_ids, start_s, reverse, spawn_xy, yaw, bucket):
     self.start_s[env_ids] = start_s
     self.progress_s[env_ids] = start_s
-    self.reward_s[env_ids] = start_s
     length = self.segment_lengths[self.sampled_level[env_ids]]
     reverse_target = (start_s - length).clamp(min=0.0)
     forward_target = (start_s + length).clamp(max=float(_S[-1]))
@@ -226,8 +222,6 @@ class CourseRouteCommand(UniformVelocityCommand):
       torch.minimum(next_forward, forward_idx)).clamp(0, len(_WAYPOINT_S) - 1)
     self.reverse[env_ids] = reverse
     self.arrived[env_ids] = False
-    self.delta_s[env_ids] = 0.0
-    self.cross_track[env_ids] = 0.0
     self.spawn_xy[env_ids] = spawn_xy
     self.spawn_yaw[env_ids] = yaw
     self.spawn_bucket[env_ids] = bucket
@@ -296,10 +290,6 @@ class CourseRouteCommand(UniformVelocityCommand):
     nearest_s = self.route_s[idx]
     self.progress_s = torch.where(self.reverse,
       torch.minimum(self.progress_s, nearest_s), torch.maximum(self.progress_s, nearest_s))
-    self.delta_s = torch.where(self.reverse, self.reward_s - nearest_s,
-                               nearest_s - self.reward_s).clamp(min=-0.15, max=0.15)
-    self.reward_s = nearest_s
-    self.cross_track = distances.gather(1, best[:, None]).squeeze(1)
     goal_idx = torch.searchsorted(self.waypoint_s, self.goal_s.contiguous()).clamp(
       max=len(_WAYPOINT_S) - 1)
     target_idx = self.next_waypoint
@@ -371,24 +361,8 @@ def course_angular_velocity(env, std: float = math.sqrt(0.5)):
   return torch.exp(-error / std**2) - 1.0
 
 
-def course_time_cost(env):
-  return torch.ones(env.num_envs, device=env.device)
-
-
-def route_progress_reward(env):
-  return env.command_manager.get_term("twist").delta_s / env.step_dt
-
-
-def route_cross_track_penalty(env):
-  return env.command_manager.get_term("twist").cross_track.clamp(max=1.0)
-
-
 def route_arrived(env):
   return env.command_manager.get_term("twist").arrived
-
-
-def route_completed_upright(env):
-  return route_arrived(env) & ~env.termination_manager.get_term("fell_over")
 
 
 def course_fall(env):
@@ -422,10 +396,6 @@ def course_ft_env_cfg(play: bool = False, num_envs: int = 1,
     func=course_horizontal_velocity, weight=5.0)
   cfg.rewards["track_angular_velocity"] = RewardTermCfg(
     func=course_angular_velocity, weight=5.0)
-  cfg.rewards["time_cost"] = RewardTermCfg(func=course_time_cost, weight=-0.05)
-  cfg.rewards["route_progress"] = RewardTermCfg(func=route_progress_reward, weight=5.0)
-  cfg.rewards["cross_track"] = RewardTermCfg(func=route_cross_track_penalty, weight=-0.5)
-  cfg.rewards["route_arrived"] = RewardTermCfg(func=route_completed_upright, weight=500.0)
   cfg.rewards["is_terminated"] = RewardTermCfg(func=course_fall, weight=-500.0)
   cfg.terminations["route_arrived"] = TerminationTermCfg(func=route_arrived)
   cfg.terminations["route_segment_timeout"] = TerminationTermCfg(

@@ -91,6 +91,8 @@ class CourseRunner(MjlabOnPolicyRunner):
   def save(self, path: str, infos=None) -> None:
     route = self.env.unwrapped.command_manager.get_term("twist")
     infos = {**(infos or {}), "route_curriculum": route.curriculum_state()}
+    if hasattr(self.env, "curriculum_state"):
+      infos["terrain_mix"] = self.env.curriculum_state()
     super().save(path, infos)
     weights = {name: value.detach().cpu() for name, value in self.alg.actor.state_dict().items()
                if not name.startswith("distribution.")}
@@ -104,4 +106,8 @@ class CourseRunner(MjlabOnPolicyRunner):
     if infos and "route_curriculum" in infos:
       self.env.unwrapped.command_manager.get_term("twist").restore_curriculum(
         infos["route_curriculum"])
+    if infos and "terrain_mix" in infos:
+      if not hasattr(self.env, "restore_curriculum"):
+        raise ValueError("A mixed-terrain PPO checkpoint requires --terrain-mix mixed")
+      self.env.restore_curriculum(infos["terrain_mix"])
     return infos

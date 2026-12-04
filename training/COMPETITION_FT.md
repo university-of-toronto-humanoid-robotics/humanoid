@@ -37,6 +37,30 @@ python scripts/train_competition_ft.py \
   --logger tensorboard --run-name course_transfer
 ```
 
+To retain the isolated locomotion skills during PPO, select **mixed** in the
+notebook or add `--terrain-mix mixed` to the command. Half the robots train on
+the competition route; the other half is split equally across
+`G1-Flat-HeightMap`, `RPL-Ascend-Stairs`, `RPL-Descend-Stairs`, `RPL-Ramps`, and
+`RPL-Obstacles`. For example, `--num-envs 2000` means 1000 course and 200 on
+each expert terrain. The count must be a multiple of ten. These are simultaneous PPO
+rollouts of **one shared actor and critic**, not teacher demonstrations. Each
+terrain keeps its own command and reward terms; the four RPL terrains also
+keep their automatic curricula. There
+is no maze expert in this mix. The shared critic uses the same 3679-value
+student observation across all six tasks; the actor input and exported student
+checkpoint are unchanged.
+
+Begin a mixed run from the five-map BC/DAgger student, such as
+`models/RPL/student/dagger/student_v4_2500.pt`. A course-only PPO checkpoint
+cannot resume as a mixed PPO run, because the critic input differs. Mixed PPO
+checkpoints must resume with `--terrain-mix mixed`, the same robot count, and
+the same route-length settings. `Mix/<terrain>/step_reward`,
+`Mix/<terrain>/success_rate_step` (or `Mix/flat/fall_rate_step`), and prefixed episode reward terms expose the
+separate terrains in TensorBoard/W&B. Compare course success and each isolated
+skill against the starting student; equal environment exposure does not imply
+equal reward scale or prevent forgetting by itself. The mixed run constructs
+six MuJoCo models, so test a small robot count before a long GPU run.
+
 Rehearsal is optional. Its file must be the five-expert DAgger `demos_*.pt`
 matching the student. It supplies balanced examples from previously mastered
 terrains. Without it, the trainer still uses actor-frozen critic warmup, a
@@ -73,12 +97,11 @@ alone.
 ## Training behaviour
 
 Training uses the evaluator's look-ahead, speed limits, and filtered forward
-speed/yaw feedback as batched GPU tensors. Successful arrival earns the
-arrival bonus without the inherited generic termination penalty; only a fall
-gets the fall penalty. The time cost is small (-0.05 per second after
-control-step scaling) so finishing a segment remains worthwhile. The fall term
-is -500 before the 0.02-second control-step factor. Route progress is signed
-arc-length progress. Existing
-orientation, contact, slip, landing, joint, and action-smoothness terms remain.
-Rewards scale by the 0.02-second control step. The CAD course reserves 2048
-constraint rows per world; check GPU memory before scaling environment count.
+speed/yaw feedback as batched GPU tensors. Waypoints determine velocity
+commands, segment resets, and curriculum progression; they do not contribute
+progress, cross-track, or arrival rewards. There is no time-cost reward.
+The policy learns from planar and yaw velocity tracking, a fall penalty, and
+the existing orientation, contact, slip, landing, joint, and action-smoothness
+terms. The fall weight is -500 before the 0.02-second control-step factor.
+The CAD course reserves 2048 constraint rows per world; check GPU memory
+before scaling environment count.
