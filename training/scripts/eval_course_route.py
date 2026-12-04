@@ -52,7 +52,8 @@ class RouteEvaluation:
   def __init__(self, env, policy, route: dict, course: CourseMap,
                outbound, returning, output: Path, max_seconds: float,
                record_metrics: bool = True, start_s: float = 0.0,
-               simplified: bool = False) -> None:
+               simplified: bool = False, start_phase: str = "outbound",
+               stop_after_m: float | None = None) -> None:
     self.env = env
     self.base = env.unwrapped
     self.policy = policy
@@ -64,6 +65,8 @@ class RouteEvaluation:
     self.max_seconds = max_seconds
     self.record_metrics = record_metrics
     self.start_s = start_s
+    self.start_phase = start_phase
+    self.stop_after_m = stop_after_m
     self.simplified = simplified
     self.robot = self.base.scene["robot"]
     self.foot_contacts = self.base.scene["feet_ground_contact"]
@@ -90,14 +93,15 @@ class RouteEvaluation:
     self.trial_no += 1
     self.follower = RouteFollower(self.route, self.outbound, self.returning,
                                   simplified=self.simplified)
-    self.follower.reset(self.start_s)
+    self.follower.reset(self.start_s, self.start_phase)
     self.status = "running"
     self.step_count = 0
     self.error_sum = 0.0
     self.error_square_sum = 0.0
     self.error_max = 0.0
     self.last_cross_track = 0.0
-    self.progress = self.start_s / (2 * self.outbound.length)
+    self.progress = (self.start_s + (self.outbound.length if self.start_phase == "return" else 0.0)) / (2 * self.outbound.length)
+    self.start_progress = self.progress
     goals = self.follower._goals()
     self.next_goal = goals[self.follower.goal_index]["id"]
     self.measured_vx = 0.0
@@ -183,7 +187,10 @@ class RouteEvaluation:
     else:
       if self.record_metrics:
         self._check_foot_targets()
-      if self.step_count * self.base.step_dt >= self.max_seconds:
+      if (self.stop_after_m is not None and
+          (self.progress - self.start_progress) * (2 * self.outbound.length) >= self.stop_after_m):
+        self.finish("segment_complete")
+      elif self.step_count * self.base.step_dt >= self.max_seconds:
         self.finish("timeout")
 
   def finish(self, status: str) -> None:

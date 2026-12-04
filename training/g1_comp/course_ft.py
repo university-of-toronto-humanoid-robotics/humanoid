@@ -25,7 +25,9 @@ from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul, wrap_to_pi
 
 from evaluation.route import (COURSE_START_XY, CourseMap, build_paths, load_route,
                               CRUISE_SPEED, DOOR_SPEED, RAMP_SPEED, STAIR_SPEED,
-                              TEACHER_MAX_VX, TEACHER_MAX_VY, TEACHER_MAX_YAW)
+                              TEACHER_MIN_VX, TEACHER_MAX_VX, TEACHER_MAX_VY,
+                              TEACHER_MAX_YAW, TEACHER_HEADING_GAIN, SPEED_KP,
+                              SPEED_FILTER_SECONDS, YAW_RATE_KP, YAW_RATE_FILTER_SECONDS)
 from evaluation.student_course import add_student_observations
 from .env_cfgs import (g1_course_heightmap_env_cfg, g1_course_heightmap_ppo_runner_cfg,
                        g1_rough_heightmap_env_cfg)
@@ -36,7 +38,7 @@ from .student_actor import TemporalStudentActor
 TASK = "Competition-FT"
 
 
-def _route_data() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _route_data() -> tuple[np.ndarray, ...]:
   route = load_route()
   course = CourseMap.load()
   outbound, _, _ = build_paths(route, course)
@@ -77,11 +79,13 @@ def _route_data() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.nd
     raise ValueError("Course starts do not cover all six route regions")
   waypoint_s = np.array([outbound.s[np.linalg.norm(outbound.xy - [p["x"], p["y"]],
                                                axis=1).argmin()] for p in route["waypoints"]], np.float32)
+  waypoint_xy = np.array([[p["x"], p["y"]] for p in route["waypoints"]], np.float32)
   return (outbound.xy.astype(np.float32), outbound.s.astype(np.float32),
-          np.array(selected, np.float32), waypoint_s, np.array(buckets, np.int64))
+          np.array(selected, np.float32), waypoint_s, waypoint_xy,
+          np.array(buckets, np.int64))
 
 
-_XY, _S, _SPAWNS, _WAYPOINT_S, _BUCKETS = _route_data()
+_XY, _S, _SPAWNS, _WAYPOINT_S, _WAYPOINT_XY, _BUCKETS = _route_data()
 
 
 def reset_course_route(env, env_ids: torch.Tensor) -> None:
@@ -89,6 +93,7 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
   if len(env_ids) == 0:
     return
   command = env.command_manager.get_term("twist")
+  command.advance_curriculum(env_ids)
   n = len(env_ids)
   bucket = torch.randint(command.spawn_group_count.numel(), (n,), device=env.device)
   column = (torch.rand(n, device=env.device) * command.spawn_group_count[bucket]).long()
@@ -97,11 +102,10 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
   reverse = torch.rand(n, device=env.device) < 0.5
   reverse = torch.where(points[:, 3] < 1.0, False, reverse)
   reverse = torch.where(points[:, 3] > float(_S[-1]) - 1.0, True, reverse)
-  # Most starts are near the route heading; a smaller share require a major turn.
-  aligned = torch.rand(n, device=env.device) < 0.7
-  error = torch.where(aligned,
-                      (torch.rand(n, device=env.device) * 2 - 1) * 0.4,
-                      (torch.rand(n, device=env.device) * 2 - 1) * math.pi)
+  # Increase heading difficulty along with route length. The final level still
+  # covers every orientation, as the evaluation route can begin facing away.
+  error_limit = command.heading_limits[command.level[env_ids]]
+  error = (torch.rand(n, device=env.device) * 2 - 1) * error_limit
   idx = torch.searchsorted(command.route_s, points[:, 3].contiguous()).clamp(
     1, len(command.route_s) - 2)
   tangent = command.route_xy[idx + 1] - command.route_xy[idx - 1]
@@ -121,10 +125,9 @@ def reset_course_route(env, env_ids: torch.Tensor) -> None:
 
 @dataclass(kw_only=True)
 class CourseRouteCommandCfg(UniformVelocityCommandCfg):
-  segment_length: float = 2.5
-  arrival_radius: float = 0.30
-  turn_enter_rad: float = 0.75
-  turn_exit_rad: float = 0.25
+  segment_lengths: tuple[float, ...] = (2.5, 5.0, 8.0, float(_S[-1]))
+  arrival_radius: float = 0.25
+  short_route_probability: float = 0.20
 
   def build(self, env):
     return CourseRouteCommand(self, env)
@@ -145,14 +148,17 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.spawn_groups = torch.as_tensor(table, device=self.device)
     self.spawn_group_count = torch.as_tensor([len(g) for g in groups], device=self.device)
     self.waypoint_s = torch.as_tensor(_WAYPOINT_S, device=self.device)
+    self.waypoint_xy = torch.as_tensor(_WAYPOINT_XY, device=self.device)
+    self.segment_lengths = torch.as_tensor(cfg.segment_lengths, device=self.device)
+    self.heading_limits = torch.linspace(0.4, math.pi, len(cfg.segment_lengths), device=self.device)
     self.course_start = torch.as_tensor(COURSE_START_XY, device=self.device, dtype=torch.float32)
     self.start_s = torch.zeros(self.num_envs, device=self.device)
     self.progress_s = torch.zeros_like(self.start_s)
     self.reward_s = torch.zeros_like(self.start_s)
     self.goal_s = torch.zeros_like(self.start_s)
+    self.next_waypoint = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
     self.delta_s = torch.zeros_like(self.start_s)
     self.reverse = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-    self.turning = torch.zeros_like(self.reverse)
     self.arrived = torch.zeros_like(self.reverse)
     self.cross_track = torch.zeros_like(self.start_s)
     self.spawn_xy = torch.zeros(self.num_envs, 2, device=self.device)
@@ -163,26 +169,62 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.last_bucket = torch.zeros_like(self.spawn_bucket)
     self.last_reverse = torch.zeros_like(self.reverse)
     self.last_valid = torch.zeros_like(self.reverse)
+    self.level = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+    self.sampled_level = torch.zeros_like(self.level)
+    self.success_streak = torch.zeros_like(self.level)
+    self.failure_streak = torch.zeros_like(self.level)
+    self.episode_limit_steps = torch.full_like(self.level, 120 * 50)
+    self.filtered_vx = torch.zeros_like(self.start_s)
+    self.filtered_yaw = torch.zeros_like(self.start_s)
+    self.filter_valid = torch.zeros_like(self.reverse)
+    self.last_sampled_level = torch.zeros_like(self.level)
 
   def create_gui(self, name, server, get_env_idx):
     del name, server, get_env_idx  # route commands must remain authoritative
 
-  def set_starts(self, env_ids, start_s, reverse, spawn_xy, yaw, bucket):
-    self.last_success[env_ids] = self.arrived[env_ids]
+  def advance_curriculum(self, env_ids):
+    """Apply the previous episode's result before drawing a new start pose."""
+    fell = self._env.termination_manager.get_term("fell_over")[env_ids]
+    success = self.arrived[env_ids] & ~fell
+    self.last_success[env_ids] = success
     self.last_bucket[env_ids] = self.spawn_bucket[env_ids]
     self.last_reverse[env_ids] = self.reverse[env_ids]
     self.last_valid[env_ids] = self.active_episode[env_ids]
+    self.last_sampled_level[env_ids] = self.sampled_level[env_ids]
+    # Only the current mastery level changes it. Short rehearsal episodes keep
+    # earlier skills in the sample without accelerating promotion.
+    eligible = self.active_episode[env_ids] & (self.sampled_level[env_ids] == self.level[env_ids])
+    self.success_streak[env_ids] = torch.where(
+      eligible & success, self.success_streak[env_ids] + 1, 0)
+    self.failure_streak[env_ids] = torch.where(
+      eligible & ~success, self.failure_streak[env_ids] + 1, 0)
+    promote = self.success_streak[env_ids] >= 2
+    demote = self.failure_streak[env_ids] >= 3
+    self.level[env_ids] = (self.level[env_ids] + promote.long() - demote.long()).clamp(
+      0, len(self.cfg.segment_lengths) - 1)
+    self.success_streak[env_ids] = torch.where(promote | demote, 0, self.success_streak[env_ids])
+    self.failure_streak[env_ids] = torch.where(promote | demote, 0, self.failure_streak[env_ids])
+    short = (torch.rand(len(env_ids), device=self.device) < self.cfg.short_route_probability)
+    self.sampled_level[env_ids] = torch.where(short & (self.level[env_ids] > 0),
+                                              self.level[env_ids] - 1, self.level[env_ids])
+
+  def set_starts(self, env_ids, start_s, reverse, spawn_xy, yaw, bucket):
     self.start_s[env_ids] = start_s
     self.progress_s[env_ids] = start_s
     self.reward_s[env_ids] = start_s
-    reverse_target = (start_s - self.cfg.segment_length).clamp(min=0.0)
-    forward_target = (start_s + self.cfg.segment_length).clamp(max=float(_S[-1]))
+    length = self.segment_lengths[self.sampled_level[env_ids]]
+    reverse_target = (start_s - length).clamp(min=0.0)
+    forward_target = (start_s + length).clamp(max=float(_S[-1]))
     reverse_idx = (torch.searchsorted(self.waypoint_s, reverse_target.contiguous(), right=True) - 1).clamp(min=0)
     forward_idx = torch.searchsorted(self.waypoint_s, forward_target.contiguous()).clamp(max=len(_WAYPOINT_S)-1)
     self.goal_s[env_ids] = torch.where(reverse, self.waypoint_s[reverse_idx],
                                       self.waypoint_s[forward_idx])
+    next_forward = torch.searchsorted(self.waypoint_s, start_s.contiguous(), right=True)
+    next_reverse = torch.searchsorted(self.waypoint_s, start_s.contiguous()) - 1
+    self.next_waypoint[env_ids] = torch.where(
+      reverse, torch.maximum(next_reverse, reverse_idx),
+      torch.minimum(next_forward, forward_idx)).clamp(0, len(_WAYPOINT_S) - 1)
     self.reverse[env_ids] = reverse
-    self.turning[env_ids] = False
     self.arrived[env_ids] = False
     self.delta_s[env_ids] = 0.0
     self.cross_track[env_ids] = 0.0
@@ -190,6 +232,28 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.spawn_yaw[env_ids] = yaw
     self.spawn_bucket[env_ids] = bucket
     self.active_episode[env_ids] = True
+    actual_length = (self.goal_s[env_ids] - start_s).abs()
+    timeout_s = (10.0 + actual_length / TEACHER_MIN_VX * 1.3).clamp(20.0, 120.0)
+    self.episode_limit_steps[env_ids] = torch.ceil(timeout_s / self._env.step_dt).long()
+    self.filter_valid[env_ids] = False
+
+  def curriculum_state(self):
+    state = {name: getattr(self, name).detach().cpu() for name in
+             ("level", "sampled_level", "success_streak", "failure_streak")}
+    state["segment_lengths"] = self.segment_lengths.detach().cpu()
+    return state
+
+  def restore_curriculum(self, state):
+    lengths = state.get("segment_lengths")
+    if lengths is not None and (lengths.shape != self.segment_lengths.shape or
+                                not torch.allclose(lengths, self.segment_lengths.cpu())):
+      raise ValueError("Course curriculum resume requires the original segment lengths")
+    for name in ("level", "sampled_level", "success_streak", "failure_streak"):
+      saved = state[name]
+      current = getattr(self, name)
+      if saved.shape != current.shape:
+        raise ValueError("Course curriculum resume requires the original environment count")
+      current.copy_(saved.to(device=self.device))
 
   def reset(self, env_ids):
     valid = self.last_valid[env_ids]
@@ -199,6 +263,12 @@ class CourseRouteCommand(UniformVelocityCommand):
     extras = super().reset(env_ids)
     if valid.any():
       extras["route_success/all"] = success[valid].float().mean().item()
+    extras["route_curriculum/mean_level"] = self.level.float().mean().item()
+    for i in range(len(self.cfg.segment_lengths)):
+      extras[f"route_curriculum/level_{i}_fraction"] = (self.level == i).float().mean().item()
+      mask = valid & (self.last_sampled_level[env_ids] == i)
+      if mask.any():
+        extras[f"route_success/level_{i}"] = success[mask].float().mean().item()
     names = ("door", "obstacles", "ramps", "flat", "stairs", "landing")
     for i, name in enumerate(names):
       for going_back, suffix in ((False, "outbound"), (True, "return")):
@@ -212,18 +282,7 @@ class CourseRouteCommand(UniformVelocityCommand):
     self.is_heading_env[env_ids] = False
     self.is_standing_env[env_ids] = False
     self.vel_command_b[env_ids] = 0.0
-    look = torch.where(self.reverse[env_ids],
-                       self.start_s[env_ids] - 0.4, self.start_s[env_ids] + 0.4)
-    look = look.clamp(0, float(_S[-1]))
-    idx = torch.searchsorted(self.route_s, look.contiguous()).clamp(1, len(_S) - 1)
-    a, b = self.route_s[idx - 1], self.route_s[idx]
-    mix = ((look - a) / (b - a).clamp(min=1e-6))[:, None]
-    target = self.route_xy[idx - 1].lerp(self.route_xy[idx], mix)
-    delta = target - self.spawn_xy[env_ids]
-    angle = wrap_to_pi(torch.atan2(delta[:, 1], delta[:, 0]) - self.spawn_yaw[env_ids])
-    self.turning[env_ids] = angle.abs() > self.cfg.turn_enter_rad
-    self.vel_command_b[env_ids, 0] = torch.where(self.turning[env_ids], 0.0, CRUISE_SPEED)
-    self.vel_command_b[env_ids, 2] = angle.clamp(-TEACHER_MAX_YAW, TEACHER_MAX_YAW)
+    self.filter_valid[env_ids] = False
 
   def _update_command(self):
     pos = self.robot.data.root_link_pos_w[:, :2] - self._env.scene.env_origins[:, :2] + self.course_start
@@ -241,31 +300,60 @@ class CourseRouteCommand(UniformVelocityCommand):
                                nearest_s - self.reward_s).clamp(min=-0.15, max=0.15)
     self.reward_s = nearest_s
     self.cross_track = distances.gather(1, best[:, None]).squeeze(1)
-    self.arrived = torch.where(self.reverse,
-      self.progress_s <= self.goal_s + self.cfg.arrival_radius,
-      self.progress_s >= self.goal_s - self.cfg.arrival_radius) & (self.cross_track < 0.35)
-    look_s = torch.where(self.reverse, self.progress_s - 0.4, self.progress_s + 0.4)
-    look_s = torch.where(self.reverse, torch.maximum(look_s, self.goal_s),
-                         torch.minimum(look_s, self.goal_s)).clamp(0, float(_S[-1]))
+    goal_idx = torch.searchsorted(self.waypoint_s, self.goal_s.contiguous()).clamp(
+      max=len(_WAYPOINT_S) - 1)
+    target_idx = self.next_waypoint
+    reached_target = (torch.linalg.vector_norm(self.waypoint_xy[target_idx] - pos, dim=1)
+                      <= self.cfg.arrival_radius)
+    self.arrived = reached_target & (target_idx == goal_idx)
+    step = torch.where(self.reverse, -1, 1)
+    self.next_waypoint = torch.where(reached_target & ~self.arrived,
+      (target_idx + step).clamp(0, len(_WAYPOINT_S) - 1), target_idx)
+    target_idx = self.next_waypoint
+    x = pos[:, 0]
+    on_stairs = (x >= 2.3) & (x <= 3.8)
+    near_door = (x >= 9.3) & (x <= 10.8)
+    on_ramps = (x >= 6.1) & (x <= 8.6)
+    lookahead = torch.where(on_stairs | near_door, 0.30, 0.50)
+    # Advance by actual waypoint arrival, as the evaluator does. Arc-length
+    # progress alone can skip a corner when the robot cuts across a turn.
+    target_s = self.waypoint_s[target_idx]
+    look_s = torch.where(self.reverse, self.progress_s - lookahead, self.progress_s + lookahead)
+    look_s = torch.where(self.reverse, torch.maximum(look_s, target_s),
+                         torch.minimum(look_s, target_s)).clamp(0, float(_S[-1]))
     look_idx = torch.searchsorted(self.route_s, look_s.contiguous()).clamp(1, len(_S) - 1)
     prev_s, next_s = self.route_s[look_idx - 1], self.route_s[look_idx]
     mix = ((look_s - prev_s) / (next_s - prev_s).clamp(min=1e-6))[:, None]
     target = self.route_xy[look_idx - 1].lerp(self.route_xy[look_idx], mix)
     angle = wrap_to_pi(torch.atan2(target[:, 1] - pos[:, 1], target[:, 0] - pos[:, 0])
                        - self.robot.data.heading_w)
-    self.turning = torch.where(self.turning,
-                               angle.abs() > self.cfg.turn_exit_rad,
-                               angle.abs() > self.cfg.turn_enter_rad)
-    x = pos[:, 0]
-    speed = torch.where((x >= 9.3) & (x <= 10.8), DOOR_SPEED,
-              torch.where((x >= 2.3) & (x <= 3.8), STAIR_SPEED,
-              torch.where((x >= 6.1) & (x <= 8.6), RAMP_SPEED, CRUISE_SPEED)))
-    vx = (speed * angle.cos()).clamp(0.20, TEACHER_MAX_VX)
+    speed = torch.where(near_door, DOOR_SPEED,
+              torch.where(on_stairs, STAIR_SPEED,
+              torch.where(on_ramps, RAMP_SPEED, CRUISE_SPEED)))
+    target_distance = torch.linalg.vector_norm(self.waypoint_xy[target_idx] - pos, dim=1)
+    speed = torch.maximum(torch.full_like(speed, TEACHER_MIN_VX),
+                          speed * (target_distance / 0.40).clamp(0.4, 1.0))
+    target_vx = (speed * angle.cos()).clamp(TEACHER_MIN_VX, TEACHER_MAX_VX)
     vy = (speed * angle.sin()).clamp(-TEACHER_MAX_VY, TEACHER_MAX_VY)
-    self.vel_command_b[:, 0] = torch.where(self.turning | self.arrived, 0.0, vx)
-    self.vel_command_b[:, 1] = torch.where(self.turning | self.arrived, 0.0, vy)
-    self.vel_command_b[:, 2] = torch.where(self.arrived, 0.0,
-                                          angle.clamp(-TEACHER_MAX_YAW, TEACHER_MAX_YAW))
+    alpha_v = 1 - math.exp(-self._env.step_dt / SPEED_FILTER_SECONDS)
+    measured_vx = self.robot.data.root_link_lin_vel_b[:, 0]
+    self.filtered_vx = torch.where(self.filter_valid,
+      self.filtered_vx + alpha_v * (measured_vx - self.filtered_vx), target_vx)
+    vx = (target_vx + SPEED_KP * (target_vx - self.filtered_vx)).clamp(min=TEACHER_MIN_VX)
+    vx = torch.minimum(vx, target_vx)
+    target_yaw = (TEACHER_HEADING_GAIN * angle).clamp(-TEACHER_MAX_YAW, TEACHER_MAX_YAW)
+    alpha_y = 1 - math.exp(-self._env.step_dt / YAW_RATE_FILTER_SECONDS)
+    measured_yaw = self.robot.data.root_link_ang_vel_b[:, 2]
+    self.filtered_yaw = torch.where(self.filter_valid,
+      self.filtered_yaw + alpha_y * (measured_yaw - self.filtered_yaw), target_yaw)
+    corrected = (target_yaw + YAW_RATE_KP * (target_yaw - self.filtered_yaw)).clamp(
+      -TEACHER_MAX_YAW, TEACHER_MAX_YAW)
+    yaw = torch.where((corrected * target_yaw > 0) &
+                      (corrected.abs() < target_yaw.abs()), corrected, target_yaw)
+    self.filter_valid[:] = True
+    self.vel_command_b[:, 0] = torch.where(self.arrived, 0.0, vx)
+    self.vel_command_b[:, 1] = torch.where(self.arrived, 0.0, vy)
+    self.vel_command_b[:, 2] = torch.where(self.arrived, 0.0, yaw)
 
 
 def course_horizontal_velocity(env, std: float = 0.5):
@@ -299,31 +387,49 @@ def route_arrived(env):
   return env.command_manager.get_term("twist").arrived
 
 
+def route_completed_upright(env):
+  return route_arrived(env) & ~env.termination_manager.get_term("fell_over")
+
+
+def course_fall(env):
+  return env.termination_manager.get_term("fell_over").float()
+
+
+def course_segment_timeout(env):
+  command = env.command_manager.get_term("twist")
+  return env.episode_length_buf >= command.episode_limit_steps
+
+
 def course_ft_env_cfg(play: bool = False, num_envs: int = 1,
-                      segment_length: float = 2.5):
-  if segment_length <= 0:
-    raise ValueError("segment_length must be positive")
+                      segment_lengths: tuple[float, ...] = (2.5, 5.0, 8.0, float(_S[-1]))):
+  if not segment_lengths or any(length <= 0 for length in segment_lengths):
+    raise ValueError("Course segment lengths must be positive")
+  if tuple(sorted(segment_lengths)) != segment_lengths:
+    raise ValueError("Course segment lengths must be increasing")
   cfg = add_student_observations(g1_course_heightmap_env_cfg(play=True), "corrupted")
   cfg.scene.num_envs = num_envs
   cfg.sim.njmax = 2048  # CAD course exceeded the inherited 1500 constraint rows.
-  cfg.episode_length_s = 20.0
+  cfg.episode_length_s = 120.0
   cfg.events["reset_base"] = EventTermCfg(func=reset_course_route, mode="reset")
   ranges = deepcopy(cfg.commands["twist"].ranges)
   ranges.heading = None
   cfg.commands["twist"] = CourseRouteCommandCfg(
     entity_name="robot", resampling_time_range=(1e8, 1e8),
     heading_command=False, rel_standing_envs=0.0,
-    ranges=ranges, segment_length=segment_length,
+    ranges=ranges, segment_lengths=segment_lengths,
   )
   cfg.rewards["track_linear_velocity"] = RewardTermCfg(
     func=course_horizontal_velocity, weight=5.0)
   cfg.rewards["track_angular_velocity"] = RewardTermCfg(
     func=course_angular_velocity, weight=5.0)
-  cfg.rewards["time_cost"] = RewardTermCfg(func=course_time_cost, weight=-1.5)
+  cfg.rewards["time_cost"] = RewardTermCfg(func=course_time_cost, weight=-0.05)
   cfg.rewards["route_progress"] = RewardTermCfg(func=route_progress_reward, weight=5.0)
   cfg.rewards["cross_track"] = RewardTermCfg(func=route_cross_track_penalty, weight=-0.5)
-  cfg.rewards["route_arrived"] = RewardTermCfg(func=route_arrived, weight=500.0)
+  cfg.rewards["route_arrived"] = RewardTermCfg(func=route_completed_upright, weight=500.0)
+  cfg.rewards["is_terminated"] = RewardTermCfg(func=course_fall, weight=-500.0)
   cfg.terminations["route_arrived"] = TerminationTermCfg(func=route_arrived)
+  cfg.terminations["route_segment_timeout"] = TerminationTermCfg(
+    func=course_segment_timeout, time_out=True)
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (ContactSensorCfg(
     name="course_body_contact",
     primary=ContactMatch(mode="body", pattern=r"^(pelvis|torso_link|.*(shoulder|elbow|wrist).*link)$",
@@ -352,6 +458,11 @@ class CourseStudentActor(TemporalStudentActor):
     kwargs.setdefault("hidden_dims", (512, 256, 256, 128))
     super().__init__(obs, obs_groups, obs_set, output_dim, **kwargs)
 
+  def update_normalization(self, obs):
+    # Keep the distilled policy's input scale fixed during PPO adaptation.
+    if not getattr(self, "freeze_normalization", False):
+      super().update_normalization(obs)
+
 
 def course_ft_runner_cfg():
   cfg = g1_course_heightmap_ppo_runner_cfg()
@@ -361,11 +472,13 @@ def course_ft_runner_cfg():
     class_name="g1_comp.course_ft:CourseStudentActor",
     hidden_dims=(512, 256, 256, 128), activation="elu",
     obs_normalization=True,
-    distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.25,
+    distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.10,
                       "std_type": "scalar"},
   )
-  cfg.algorithm.learning_rate = 1e-4
-  cfg.algorithm.entropy_coef = 0.001
-  cfg.algorithm.desired_kl = 0.005
+  cfg.algorithm.class_name = "g1_comp.course_ppo:CoursePPO"
+  cfg.algorithm.learning_rate = 3e-5
+  cfg.algorithm.entropy_coef = 0.0
+  cfg.algorithm.desired_kl = 0.003
+  cfg.algorithm.schedule = "fixed"
   cfg.max_iterations = 500
   return cfg

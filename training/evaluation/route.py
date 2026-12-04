@@ -286,22 +286,24 @@ class RouteFollower:
     self.simplified = simplified
     self.reset()
 
-  def reset(self, start_s: float = 0.0) -> None:
+  def reset(self, start_s: float = 0.0, phase: str = "outbound") -> None:
     if not 0.0 <= start_s <= self.paths["outbound"].length:
       raise ValueError("Start progress is outside the outbound route")
-    self.phase = "outbound"
+    if phase not in ("outbound", "return"):
+      raise ValueError("Start phase must be outbound or return")
+    self.phase = phase
     self.progress_s = start_s
     self.goal_index = 0
     goals = self._goals()
     while (self.goal_index < len(goals) - 1 and
-           self.paths["outbound"].goal_s[goals[self.goal_index]["id"]] < start_s - 1e-6):
+           self.paths[phase].goal_s[goals[self.goal_index]["id"]] < start_s - 1e-6):
       self.goal_index += 1
     self.target_vx = 0.0
     self.target_yaw_rate = 0.0
     self.filtered_vx: float | None = None
     self.filtered_yaw_rate: float | None = None
     self._turning = False
-    self.segment_index = self._segment_index_at(start_s, "outbound") if self.simplified else 0
+    self.segment_index = self._segment_index_at(start_s, phase) if self.simplified else 0
 
   def _goals(self) -> list[dict]:
     points = self.route["waypoints"]

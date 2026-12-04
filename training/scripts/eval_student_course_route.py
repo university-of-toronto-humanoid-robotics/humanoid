@@ -61,6 +61,7 @@ def main() -> None:
                       default="corrupted")
   parser.add_argument("--route", type=Path, default=ROUTE)
   parser.add_argument("--start-waypoint", help="Start before an outbound route waypoint, e.g. P8")
+  parser.add_argument("--start-direction", choices=("outbound", "return"), default="outbound")
   parser.add_argument("--start-lead-m", type=float, default=0.5,
                       help="Distance before the chosen waypoint; 0 starts at it (default: 0.5)")
   parser.add_argument("--face-waypoint",
@@ -71,6 +72,8 @@ def main() -> None:
   parser.add_argument("--start-paused", action="store_true",
                       help="Open Viser without advancing physics or the route controller")
   parser.add_argument("--max-seconds", type=float, default=300.0)
+  parser.add_argument("--stop-after-m", type=float,
+                      help="Finish a benchmark trial after this much route progress")
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--output", type=Path)
   parser.add_argument("--no-log", action="store_true")
@@ -82,8 +85,12 @@ def main() -> None:
     parser.error(f"Student checkpoint not found: {args.checkpoint}")
   if args.max_seconds <= 0:
     parser.error("--max-seconds must be positive")
+  if args.stop_after_m is not None and args.stop_after_m <= 0:
+    parser.error("--stop-after-m must be positive")
   if args.face_waypoint and not args.start_waypoint:
     parser.error("--face-waypoint requires --start-waypoint")
+  if args.start_direction == "return" and not args.start_waypoint:
+    parser.error("--start-direction return requires --start-waypoint")
   saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
   if saved.get("stage") not in ("bc", "dagger", "course-ppo") or "student" not in saved:
     raise ValueError("Expected a BC, DAgger, or Competition-FT student_*.pt checkpoint")
@@ -109,7 +116,8 @@ def main() -> None:
     smoothed = []
   else:
     outbound, returning, smoothed = build_paths(route, course)
-  start = (start_before_waypoint(route, course, outbound, args.start_waypoint, args.start_lead_m,
+  start_path = returning if args.start_direction == "return" else outbound
+  start = (start_before_waypoint(route, course, start_path, args.start_waypoint, args.start_lead_m,
                                  face_waypoint=args.face_waypoint)
            if args.start_waypoint else None)
   print(f"Student map: {args.map_mode}; route: {outbound.length:.2f} m out, "
@@ -148,7 +156,8 @@ def main() -> None:
     evaluator = RouteEvaluation(env, StudentMapPolicy(policy), route, course, outbound, returning,
                                 output, args.max_seconds, record_metrics=not args.no_log,
                                 start_s=start.progress_s if start else 0.0,
-                                simplified=args.simplified)
+                                simplified=args.simplified, start_phase=args.start_direction,
+                                stop_after_m=args.stop_after_m)
     evaluator.checkpoint = args.checkpoint.resolve()
     evaluator.route_path = args.route.resolve()
     try:

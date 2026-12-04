@@ -19,6 +19,7 @@ import _setup  # noqa: F401
 from g1_comp.course_ft import TASK, course_ft_env_cfg, course_ft_runner_cfg
 from g1_comp.student_actor import TemporalStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
+from evaluation.route import build_paths, load_route, CourseMap
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_runner_cls
@@ -60,7 +61,16 @@ def main():
   parser.add_argument("--mini-batches", type=int, default=4)
   parser.add_argument("--save-every", type=int, default=100)
   parser.add_argument("--segment-length", type=float, default=2.5,
-                      help="Minimum arc length to the next target waypoint in metres")
+                      help="First curriculum stage in metres (default 2.5)")
+  parser.add_argument("--segment-lengths", type=str,
+                      help="Comma-separated curriculum distances, ending in 'full'; "
+                           "for example 2.5,5,8,full")
+  parser.add_argument("--critic-warmup", type=int, default=25,
+                      help="Initial PPO updates with the actor frozen (new student runs)")
+  parser.add_argument("--rehearsal-demos", type=Path,
+                      help="Optional five-expert DAgger demos_*.pt to retain isolated skills")
+  parser.add_argument("--rehearsal-weight", type=float, default=0.1)
+  parser.add_argument("--rehearsal-batch", type=int, default=512)
   parser.add_argument("--run-name", default="course_ft")
   parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
   parser.add_argument("--logger", choices=("tensorboard", "wandb"), default="tensorboard")
@@ -76,8 +86,26 @@ def main():
     parser.error("CUDA device requested but PyTorch cannot see a GPU")
   if args.segment_length <= 0:
     parser.error("--segment-length must be positive")
+  if args.critic_warmup < 0 or args.rehearsal_weight < 0 or args.rehearsal_batch < 1:
+    parser.error("Invalid critic warmup or rehearsal setting")
+  route_length = build_paths(load_route(), CourseMap.load())[0].length
+  if args.segment_lengths:
+    try:
+      lengths = tuple(route_length if part.strip() == "full" else float(part)
+                      for part in args.segment_lengths.split(","))
+    except ValueError as exc:
+      parser.error(f"Invalid --segment-lengths: {exc}")
+  else:
+    lengths = (args.segment_length, args.segment_length * 2,
+               args.segment_length * 3.2, route_length)
+  if (not lengths or lengths[-1] != route_length or
+      any(not 0 < value <= route_length for value in lengths) or
+      tuple(sorted(set(lengths))) != lengths):
+    parser.error("Curriculum lengths must increase and end in 'full'")
+  if args.rehearsal_demos and not args.rehearsal_demos.is_file():
+    parser.error(f"Rehearsal demos not found: {args.rehearsal_demos}")
 
-  cfg = course_ft_env_cfg(num_envs=args.num_envs, segment_length=args.segment_length)
+  cfg = course_ft_env_cfg(num_envs=args.num_envs, segment_lengths=lengths)
   agent = course_ft_runner_cfg()
   agent.num_steps_per_env = args.rollout_steps
   agent.algorithm.num_mini_batches = args.mini_batches
@@ -97,9 +125,32 @@ def main():
     runner = load_runner_cls(TASK)(wrapped, asdict(agent), str(run_dir), args.device)
     if args.init_student:
       load_student_actor(runner, args.init_student)
+      runner.alg.configure_transfer(
+        critic_warmup=args.critic_warmup,
+        rehearsal_demos=args.rehearsal_demos,
+        rehearsal_weight=args.rehearsal_weight,
+        rehearsal_batch=args.rehearsal_batch,
+      )
     else:
+      previous = torch.load(args.resume_ppo, map_location="cpu", weights_only=False)
+      transfer = previous.get("course_transfer", {})
+      demos = args.rehearsal_demos or (Path(transfer["rehearsal_path"])
+                                        if transfer.get("rehearsal_path") else None)
+      if demos and not demos.is_file():
+        parser.error(f"Previous rehearsal file missing: {demos}")
       runner.load(str(args.resume_ppo), map_location=args.device)
+      runner.alg.configure_transfer(
+        critic_warmup=transfer.get("warmup_remaining", 0),
+        rehearsal_demos=demos,
+        rehearsal_weight=transfer.get("rehearsal_weight", args.rehearsal_weight),
+        rehearsal_batch=transfer.get("rehearsal_batch", args.rehearsal_batch),
+      )
       runner.current_learning_iteration += 1  # saved model_N is after update N
+      command = env.command_manager.get_term("twist")
+      command.active_episode[:] = False
+      wrapped.reset()  # respawn using the restored route curriculum
+    print(f"[INFO] Course curriculum: {lengths}; initial actor-frozen updates: "
+          f"{runner.alg.warmup_remaining}; rehearsal: {runner.alg.rehearsal_path}", flush=True)
     runner.learn(args.iterations)
     final = run_dir / f"model_{runner.current_learning_iteration}.pt"
     export_student(final, run_dir / f"student_{runner.current_learning_iteration}.pt")
