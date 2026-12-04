@@ -240,13 +240,23 @@ does not change the 791 actor inputs, 806 critic inputs, or 29 actions, so
 existing Open height-map checkpoints remain compatible. The original `Open`
 task still uses its separate 793-input policy.
 
+`G1-Open-Noisy-HeightMap` is a separate fine-tuning task with the same Open
+terrain, commands, rewards, actor and critic sizes, and 29 actions. Its actor
+gets the student distillation mapper's 693-value pelvis-relative scan: a
+moving 5 × 5 m map with 3 Hz updates, visibility filtering, inpainting, and
+height and pose noise. The critic retains the original clean terrain scan.
+The map probe also sees Open's step-over beams. In `train_colab.ipynb`, select
+this task and `training/models/old/g1_open_heightmap/model_10992.pt` as the
+repository checkpoint. Runs save under `logs/rsl_rl/g1_open_noisy_heightmap/`.
+The mapper adds raycasting and per-environment memory, so measure GPU memory
+with a small run before increasing `NUM_ENVS`.
+
 In [the height-map Colab notebook](notebooks/train_colab.ipynb) or its
 [Drive-source version](notebooks/train_colab_drive.ipynb), select
 `G1-Open-HeightMap` and keep **Start from checkpoint** checked. Choose
 **Repository model** and `training/models/best_g1_rough_heightmap/model_5996.pt`
 for the first transfer. For another fine-tuning run, choose
-`training/models/g1_open_heightmap/model_6995.pt`; the notebooks select it by
-default when it is present in the source archive. Start with a small GPU run to
+`training/models/old/g1_open_heightmap/model_10992.pt`. Start with a small GPU run to
 measure memory before increasing `NUM_ENVS`; Open's walls and the older task's
 contact allocation can use substantially more memory than flat terrain. The
 new run saves under `MyDrive/humanoid/logs/rsl_rl/g1_open_heightmap/` and can

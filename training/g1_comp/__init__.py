@@ -5,6 +5,7 @@ Importing this package registers:
   G1-CNN-Flat-HeightMap  the same flat task with a CNN height-map actor
   G1-Rough-HeightMap  compatible rough terrain for the flat checkpoint
   G1-Open-HeightMap   Open lanes with that same checkpoint layout
+  G1-Open-Noisy-HeightMap  same Open task, student-style noisy actor map and clean critic map
   G1-Open-Maze-HeightMap  winding lanes, ramps and beams with wall clearance
   G1-Course-HeightMap  competition course for that checkpoint
   G1-Comp-Flat    stage 1: walking only, on flat ground (fine-tune it on G1-Comp-Rough)
@@ -41,6 +42,7 @@ from .env_cfgs import (
   g1_rough_heightmap_ppo_runner_cfg,
 )
 from .tasks import (TASKS, open_heightmap_env_cfg, open_heightmap_ppo_runner_cfg,
+                    open_noisy_heightmap_env_cfg, open_noisy_heightmap_ppo_runner_cfg,
                     open_maze_heightmap_env_cfg, open_maze_heightmap_ppo_runner_cfg, runner_cfg)
 from .rpl import (RPL_TASKS, rpl_descend_slower_env_cfg, rpl_env_cfg,
                   rpl_maze_env_cfg, rpl_runner_cfg)
@@ -78,6 +80,14 @@ register_mjlab_task(
   env_cfg=open_heightmap_env_cfg(),
   play_env_cfg=open_heightmap_env_cfg(play=True),
   rl_cfg=open_heightmap_ppo_runner_cfg(),
+  runner_cls=VelocityOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id="G1-Open-Noisy-HeightMap",
+  env_cfg=open_noisy_heightmap_env_cfg(),
+  play_env_cfg=open_noisy_heightmap_env_cfg(play=True),
+  rl_cfg=open_noisy_heightmap_ppo_runner_cfg(),
   runner_cls=VelocityOnPolicyRunner,
 )
 

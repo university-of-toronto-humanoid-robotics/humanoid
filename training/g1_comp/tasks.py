@@ -459,6 +459,28 @@ def open_heightmap_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   return cfg
 
 
+def open_noisy_heightmap_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Open-HeightMap with the student mapper feeding only the actor.
+
+  The mapper returns the same 693 pelvis-relative values as the original
+  height_scan term. All other observations, rewards, actions and terrain stay
+  as in G1-Open-HeightMap; the critic retains its clean terrain scan.
+  """
+  from .student_mapping.observation import attach_student_map
+
+  cfg = attach_student_map(open_heightmap_env_cfg(play=play))
+  # Open's step-over beams are group 1; the source task's terrain_scan also
+  # includes them. The student probe defaults to group 0 for other tasks.
+  next(s for s in cfg.scene.sensors if s.name == "student_map_probe").include_geom_groups = (0, 1)
+  return cfg
+
+
+def open_noisy_heightmap_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  cfg = open_heightmap_ppo_runner_cfg()
+  cfg.experiment_name = "g1_open_noisy_heightmap"
+  return cfg
+
+
 def open_maze_heightmap_env_cfg(play: bool = False, *, flat_only: bool = False) -> ManagerBasedRlEnvCfg:
   """Winding, walled Open lanes; same policy inputs and actions as Open-HeightMap."""
   cfg = open_heightmap_env_cfg(play=play)
