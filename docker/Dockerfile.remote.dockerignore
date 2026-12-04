@@ -1,0 +1,9 @@
+# Only what runs on the robot goes into the remote-testing image (Dockerfile.remote).
+**
+!ros2_ws/src
+!sim
+!description
+!training/models
+!docker/cyclonedds_robot.xml
+sim/competition/cad
+**/__pycache__

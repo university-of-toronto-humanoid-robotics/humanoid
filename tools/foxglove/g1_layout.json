@@ -1,0 +1,78 @@
+{
+  "configById": {
+    "3D!g1": {
+      "cameraState": {
+        "distance": 6, "perspective": true, "phi": 55, "thetaOffset": 135,
+        "target": [0, 0, 0], "targetOffset": [0, 0, 0], "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45, "near": 0.01, "far": 5000
+      },
+      "followMode": "follow-position",
+      "followTf": "pelvis",
+      "scene": { "enableStats": false, "transforms": { "showLabel": false, "axisScale": 0.5 } },
+      "transforms": {},
+      "topics": {
+        "/cloud_registered": {
+          "visible": true, "pointSize": 2, "colorMode": "colormap", "colorField": "z",
+          "colorMap": "turbo", "decayTime": 0
+        },
+        "/cloud_self_filtered": {
+          "visible": false, "pointSize": 3, "colorMode": "flat", "flatColor": "#ffffffff"
+        },
+        "/height_scan/points": {
+          "visible": true, "pointSize": 8, "pointShape": "square", "colorMode": "colormap",
+          "colorField": "z", "colorMap": "rainbow"
+        },
+        "/path": { "visible": true, "lineWidth": 0.04, "gradient": ["#00ffffff", "#00ffffff"] },
+        "/navigator/path": { "visible": true, "lineWidth": 0.06, "gradient": ["#ffaa00ff", "#ffaa00ff"] }
+      },
+      "layers": {
+        "grid": {
+          "layerId": "foxglove.Grid", "instanceId": "grid", "visible": true, "frameId": "odom",
+          "size": 20, "divisions": 20, "lineWidth": 1, "color": "#248eff40", "position": [0, 0, 0],
+          "rotation": [0, 0, 0]
+        },
+        "robot": {
+          "layerId": "foxglove.Urdf", "instanceId": "robot", "label": "G1", "visible": true,
+          "sourceType": "topic", "topic": "/robot_description", "displayMode": "auto",
+          "fallbackColor": "#d0d0d0ff"
+        }
+      },
+      "publish": { "type": "point", "poseTopic": "/move_base_simple/goal", "pointTopic": "/clicked_point",
+                   "poseEstimateTopic": "/initialpose", "poseEstimateXDeviation": 0.5,
+                   "poseEstimateYDeviation": 0.5, "poseEstimateThetaDeviation": 0.26 },
+      "imageMode": {}
+    },
+    "RawMessages!state": {
+      "topicPath": "/walk_controller/state", "diffEnabled": false, "diffMethod": "custom",
+      "diffTopicPath": "", "showFullMessageForDiff": false, "fontSize": 14
+    },
+    "Plot!tilt": {
+      "title": "Tilt (degrees from upright)",
+      "paths": [ { "value": "/g1/tilt.data", "enabled": true, "timestampMethod": "receiveTime", "label": "tilt" } ],
+      "showXAxisLabels": true, "showYAxisLabels": true, "showLegend": true, "legendDisplay": "floating",
+      "showPlotValuesInLegend": true, "isSynced": true, "xAxisVal": "timestamp", "followingViewWidth": 30,
+      "minYValue": 0, "maxYValue": 45
+    },
+    "Image!camera": {
+      "cameraState": { "distance": 20, "perspective": true, "phi": 60, "target": [0, 0, 0],
+                       "targetOffset": [0, 0, 0], "targetOrientation": [0, 0, 0, 1], "thetaOffset": 45,
+                       "fovy": 45, "near": 0.5, "far": 5000 },
+      "followMode": "follow-pose", "scene": {}, "transforms": {}, "topics": {}, "layers": {}, "publish": {},
+      "imageMode": { "imageTopic": "/g1/head_camera/color/image_raw/compressed" }
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 },
+  "layout": {
+    "direction": "row",
+    "first": "3D!g1",
+    "second": {
+      "direction": "column",
+      "first": "RawMessages!state",
+      "second": { "direction": "column", "first": "Plot!tilt", "second": "Image!camera", "splitPercentage": 50 },
+      "splitPercentage": 20
+    },
+    "splitPercentage": 68
+  }
+}

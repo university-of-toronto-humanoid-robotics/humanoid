@@ -258,10 +258,12 @@ Harmless messages: setup B prints `No RealSense devices were found!`, and withou
 
 ### 4. Watch it `[laptop]`
 - **Foxglove**: Open connection → Foxglove WebSocket → `ws://192.168.123.164:8765` (setup A) or
-  `ws://localhost:8765` (setup B, on that laptop). Add a **3D** panel (display frame `odom`; topics
-  `/robot_description`, `/cloud_self_filtered`, `/cloud_registered`, `/path`, `/height_scan/points`), a **Plot** of
-  `/g1/tilt.data`, an **Image** of `/g1/head_camera/color/image_raw/compressed` (setup A) and **Raw Messages** of
-  `/walk_controller/state`. (`/livox/lidar` is in Livox's own format, which Foxglove can't draw.)
+  `ws://localhost:8765` (setup B, on that laptop). The panels are ready-made: once per laptop, Layouts (top left) →
+  Import from file → `tools/foxglove/g1_layout.json`; Foxglove keeps it after that. It has a **3D** view following the
+  robot (model, `/cloud_registered` coloured by height, `/height_scan/points`, FAST-LIO's `/path`, the navigator's
+  path; `/cloud_self_filtered` is there but off), **Raw Messages** of `/walk_controller/state`, a **Plot** of
+  `/g1/tilt` and the head camera (setup A). On Wi-Fi, untick `/cloud_registered` if it lags.
+  (`/livox/lidar` is in Livox's own format, which Foxglove can't draw.)
 - **RViz** (Ubuntu): setup B opens it with the launch; otherwise `rviz2 -d /workspaces/humanoid/ros2_ws/src/bringup/rviz/perception.rviz`.
   Fixed frame `odom`.
 - **Operator console** (Ubuntu): `ros2 launch teleop console.launch.py controller:=false` (or without
