@@ -6,6 +6,7 @@
 #   docker build -f docker/Dockerfile.remote --build-arg BASE=humanoid-robot:latest \
 #     -t ghcr.io/university-of-toronto-humanoid-robotics/humanoid-remote:jetpack5 .
 # BASE picks the JetPack: a robot image built with CUPY=cupy-cuda11x is JetPack 5, cupy-cuda12x is JetPack 6.
+# The published jetpack6 image is instead built from this one by Dockerfile.remote.jetpack6.
 # docker/Dockerfile.remote.dockerignore picks what goes in: ros2_ws/src, sim, description, training/models.
 ARG BASE=humanoid-robot:latest
 FROM ${BASE}
