@@ -13,7 +13,7 @@
       "topics": {
         "/cloud_registered": {
           "visible": true, "pointSize": 2, "colorMode": "colormap", "colorField": "z",
-          "colorMap": "turbo", "decayTime": 0
+          "colorMap": "turbo", "decayTime": 2
         },
         "/cloud_self_filtered": {
           "visible": false, "pointSize": 3, "colorMode": "flat", "flatColor": "#ffffffff"
