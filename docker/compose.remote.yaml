@@ -3,7 +3,9 @@ name: humanoid-remote
 #   docker compose -f compose.remote.yaml pull
 #   docker compose -f compose.remote.yaml up -d
 #   docker compose -f compose.remote.yaml exec robot bash
-# TAG: jetpack5 (cat /etc/nv_tegra_release says R35) or jetpack6 (R36).
+# Pick by `cat /etc/nv_tegra_release` (the default is JetPack 5):
+#   R35 (JetPack 5): TAG=jetpack5 CUDA_DIR=/usr/local/cuda-11.4
+#   R36 (JetPack 6): TAG=jetpack6 CUDA_DIR=/usr/local/cuda    e.g. TAG=jetpack6 CUDA_DIR=/usr/local/cuda docker compose ... up -d
 services:
   robot:
     image: ghcr.io/university-of-toronto-humanoid-robotics/humanoid-remote:${TAG:-jetpack5}
@@ -13,7 +15,7 @@ services:
     privileged: true           # USB (the RealSense) and raw network access for the LiDAR driver
     volumes:
       - /dev:/dev
-      - /usr/local/cuda-11.4:/usr/local/cuda-11.4:ro   # JetPack 5's CUDA, for the elevation map (CuPy)
+      - ${CUDA_DIR:-/usr/local/cuda-11.4}:${CUDA_DIR:-/usr/local/cuda-11.4}:ro   # JetPack's CUDA, for the elevation map (CuPy)
     stdin_open: true
     tty: true
     restart: "no"              # never restart by itself: a controller that comes back on its own is dangerous
