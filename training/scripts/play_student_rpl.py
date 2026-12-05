@@ -18,6 +18,8 @@ from g1_comp.camera import CAMERA_PITCH, head_camera_cfg, set_head_camera_pitch
 from g1_comp.env_cfgs import g1_flat_heightmap_env_cfg
 from g1_comp.rpl import rpl_env_cfg, rpl_maze_env_cfg
 from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
+from g1_comp.student_fpm_actor import FpmStudentActor
+from g1_comp.student_fpm_map import attach_fpm_observations
 from g1_comp.student_depth import DEPTH_PITCH_DEG, SENSOR_NAME, attach_student_depth
 from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
@@ -108,7 +110,7 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("feature", choices=FEATURES_V2)
   parser.add_argument("--checkpoint", type=Path, required=True,
-                      help="BC or DAgger student_*.pt weights checkpoint")
+                      help="BC, DAgger, or Competition-FT exported student_*.pt checkpoint")
   parser.add_argument("--terrain-level", type=int, choices=range(10), default=9)
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--map-mode", choices=("clean", "corrupted"), default="corrupted")
@@ -133,10 +135,16 @@ def main() -> None:
     parser.error("--start-paused requires --viewer viser")
 
   saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-  if saved.get("stage") not in ("bc", "dagger") or "student" not in saved:
-    raise ValueError("Expected a BC or DAgger student_*.pt checkpoint")
+  if saved.get("stage") not in ("bc", "dagger", "course-ppo") or "student" not in saved:
+    raise ValueError("Expected a BC, DAgger, or Competition-FT student_*.pt checkpoint")
   obs_dim = saved.get("observation_dim", LegacyTemporalStudentActor.OBS_DIM)
-  if obs_dim == LegacyTemporalStudentActor.OBS_DIM:
+  if saved.get("student_kind") == "foothold-patches-v1":
+    if obs_dim != FpmStudentActor.OBS_DIM:
+      raise ValueError("Foothold checkpoint has an unexpected observation size")
+    actor_cls = FpmStudentActor
+    map_cfg = StudentMapCfg(**saved["map_config"])
+    history_length = 5
+  elif obs_dim == LegacyTemporalStudentActor.OBS_DIM:
     actor_cls = LegacyTemporalStudentActor
     map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else StudentMapCfg()
     history_length = 2
@@ -161,6 +169,8 @@ def main() -> None:
                  rpl_env_cfg(args.feature, play=True))
   cfg = add_student_observations(terrain_cfg, args.map_mode,
                                  history_length=history_length, map_cfg=map_cfg)
+  if actor_cls is FpmStudentActor:
+    cfg = attach_fpm_observations(cfg, args.map_mode)
   if actor_cls is DepthStudentActor:
     cfg = attach_student_depth(cfg)
   if args.stand_still:

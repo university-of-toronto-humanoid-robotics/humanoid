@@ -25,6 +25,8 @@ from evaluation.student_course import student_course_env_cfg
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
 from g1_comp.camera import head_camera_cfg
 from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
+from g1_comp.student_fpm_actor import FpmStudentActor
+from g1_comp.student_fpm_map import attach_fpm_observations
 from g1_comp.student_depth import DEPTH_PITCH_DEG, attach_student_depth
 from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
@@ -96,7 +98,12 @@ def main() -> None:
     raise ValueError("Expected a BC, DAgger, or Competition-FT student_*.pt checkpoint")
   # Checkpoints saved before observation_dim are the two-map CNN.
   obs_dim = saved.get("observation_dim", LegacyTemporalStudentActor.OBS_DIM)
-  if obs_dim == LegacyTemporalStudentActor.OBS_DIM:
+  if saved.get("student_kind") == "foothold-patches-v1":
+    if obs_dim != FpmStudentActor.OBS_DIM:
+      raise ValueError("Foothold checkpoint has an unexpected observation size")
+    actor_cls = FpmStudentActor
+    history_length = 5
+  elif obs_dim == LegacyTemporalStudentActor.OBS_DIM:
     actor_cls = LegacyTemporalStudentActor
     history_length = 2
   elif obs_dim == TemporalStudentActor.OBS_DIM:
@@ -128,6 +135,8 @@ def main() -> None:
           f"{obs_dim} observations. Open Controls > Camera Feeds in Viser.")
   torch.manual_seed(args.seed)
   cfg = student_course_env_cfg(args.map_mode, map_cfg, history_length=history_length)
+  if actor_cls is FpmStudentActor:
+    cfg = attach_fpm_observations(cfg, args.map_mode)
   if actor_cls is DepthStudentActor:
     cfg = attach_student_depth(cfg)
   if args.head_camera:

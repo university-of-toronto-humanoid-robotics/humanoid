@@ -16,6 +16,29 @@ Two Colab notebooks serve different policy families:
 - [colab/train_g1.ipynb](colab/train_g1.ipynb) trains the new `Flat`, `Open`,
   `Competition`, and related tasks. Keep checkpoints within the same task family.
 
+### Foothold-patch student experiment
+
+[`notebooks/train_student_fpm.ipynb`](notebooks/train_student_fpm.ipynb) starts a
+new five-expert BC then DAgger run from the flat, ascend, descend, ramps, and
+obstacles expert checkpoints. It does not load the previous student. The
+foothold predictor uses the student's 214-value non-map state to predict the
+next two landing XY positions. At each control step, the student crops two
+7×7 patches from each of its five noisy height maps, aligning historical scans
+with the current predicted positions. The temporal policy still outputs the
+same 29 joint actions. Full noisy maps are retained in imitation replay so
+that patches can be recropped after each predictor refit.
+
+The predictor is fitted to actual future foot contacts collected during the
+expert BC rollouts and student DAgger rollouts. It is refitted on recent
+contacts at update 1 and every `--fpm-refit-every` updates (default 50).
+Weights and separate demonstration files are saved under
+`logs/student_fpm/<stage>/<run>/checkpoints/` in MyDrive when using Colab.
+The five experts receive equal exposure. The notebook can run BC, DAgger, a
+joint BC then DAgger run, or resume a compatible foothold run. Existing student
+checkpoints have a different observation layout and cannot initialize this
+actor. Playback and course evaluation accept the new checkpoints by their
+`student_kind` metadata.
+
 ### Depth-augmented student experiment
 
 [`notebooks/train_student_depth.ipynb`](notebooks/train_student_depth.ipynb)
