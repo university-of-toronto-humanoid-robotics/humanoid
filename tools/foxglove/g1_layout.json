@@ -11,6 +11,7 @@
       "scene": { "enableStats": false, "transforms": { "showLabel": false, "axisScale": 0.5 } },
       "transforms": {},
       "topics": {
+        "/robot_description": { "visible": true },
         "/cloud_registered": {
           "visible": true, "pointSize": 2, "colorMode": "colormap", "colorField": "z",
           "colorMap": "turbo", "decayTime": 2
@@ -30,11 +31,6 @@
           "layerId": "foxglove.Grid", "instanceId": "grid", "visible": true, "frameId": "odom",
           "size": 20, "divisions": 20, "lineWidth": 1, "color": "#248eff40", "position": [0, 0, 0],
           "rotation": [0, 0, 0]
-        },
-        "robot": {
-          "layerId": "foxglove.Urdf", "instanceId": "robot", "label": "G1", "visible": true,
-          "sourceType": "topic", "topic": "/robot_description", "displayMode": "auto",
-          "fallbackColor": "#d0d0d0ff"
         }
       },
       "publish": { "type": "point", "poseTopic": "/move_base_simple/goal", "pointTopic": "/clicked_point",
