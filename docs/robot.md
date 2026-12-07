@@ -100,10 +100,12 @@ address; it must match what you set in Part 3):
 | File | Setting | Setup A | Setup B |
 |---|---|---|---|
 | `docker/cyclonedds_robot.xml` (A) / `docker/cyclonedds_laptop.xml` (B) | the network card ROS uses | `192.168.123.164` (already set) | your laptop's address |
-| `MID360_config.json`, the four `*_ip` addresses | where the LiDAR sends | `192.168.123.164` (already set) | your laptop's address |
+| `MID360_config.json`, the four `*_ip` addresses in **both** the `MID360` and `Mid360s` sections | where the LiDAR sends | `192.168.123.164` (already set) | your laptop's address |
 | `MID360_config.json`, `"ip"` | the LiDAR's own address | `.120` unless your robot differs | the same |
 
 After editing `MID360_config.json`, rebuild that package (Part 3).
+The file has two sections because newer G1s ship the **Mid-360s** (it reports device type 35, the Mid-360 reports 9).
+The Livox library only talks to a LiDAR whose model has a section, and it uses only the one that matches.
 
 ---
 
@@ -217,8 +219,8 @@ cd ~/humanoid/docker && docker compose -f compose.robot.yaml exec robot bash
 ### 3.4 Setup B: the laptop runs the stack
 
 Do 3.2's Ubuntu part, then point the LiDAR at the laptop: in
-`ros2_ws/src/perception/livox_ros_driver2/config/MID360_config.json` set the four `*_ip` addresses to your laptop's
-address (keep `"ip"` as the LiDAR's), and in a laptop robot shell:
+`ros2_ws/src/perception/livox_ros_driver2/config/MID360_config.json` set the four `*_ip` addresses in both the `MID360` and
+`Mid360s` sections to your laptop's address (keep `"ip"` as the LiDAR's), and in a laptop robot shell:
 ```bash
 cd /workspaces/humanoid/ros2_ws && colcon build --packages-select livox_ros_driver2
 ```
