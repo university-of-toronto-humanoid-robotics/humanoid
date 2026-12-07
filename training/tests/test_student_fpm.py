@@ -12,6 +12,7 @@ import _setup  # noqa: E402,F401
 
 from g1_comp.student_fpm_actor import FpmStudentActor, foothold_patches  # noqa: E402
 from g1_comp.student_fpm_trainer import future_foothold_labels  # noqa: E402
+from evaluation.fpm_patch_viewer import current_foothold_patches  # noqa: E402
 
 
 class FootholdStudentTest(unittest.TestCase):
@@ -49,6 +50,17 @@ class FootholdStudentTest(unittest.TestCase):
     actions.square().mean().backward()
     self.assertIsNotNone(actor.terrain_encoder[0].weight.grad)
     self.assertIsNone(actor.foothold_predictor.net[-1].weight.grad)
+
+  def test_viewer_patches_match_actor_inputs(self):
+    obs = TensorDict({"student": torch.zeros(1, FpmStudentActor.OBS_DIM)}, batch_size=[1])
+    actor = FpmStudentActor(obs, {"student": ["student"]}, "student")
+    grid = torch.arange(33 * 21).reshape(33, 21).float()
+    obs["student"][0, actor.STATE_DIM:actor.STATE_DIM + 33 * 21] = grid.flatten()
+    xy, patches, local = current_foothold_patches(actor, obs["student"])
+    expected = foothold_patches(grid.reshape(1, 1, 33, 21), torch.from_numpy(xy).reshape(1, 2, 2))
+    torch.testing.assert_close(torch.from_numpy(patches), expected[0, 0])
+    self.assertEqual(local.shape, (2, 7, 7, 2))
+    self.assertAlmostEqual(float(local[0, 3, 3, 0]), 0.0)
 
 
 if __name__ == "__main__":

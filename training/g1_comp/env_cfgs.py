@@ -390,6 +390,32 @@ def g1_flat_heightmap_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
+def use_student_actor_scan(cfg: ManagerBasedRlEnvCfg) -> ManagerBasedRlEnvCfg:
+  """Replace the actor's clean 693 scan with one ROS-like student map frame.
+
+  The critic keeps the original terrain scan. That sensor's debug dots are
+  turned off so Viser does not draw them as the actor's map.
+  """
+  from .student_mapping.observation import StudentHeightMap, StudentMapCfg, student_probe_cfg
+
+  map_cfg = StudentMapCfg()
+  cfg.scene.sensors = (cfg.scene.sensors or ()) + (student_probe_cfg(map_cfg),)
+  for sensor in cfg.scene.sensors:
+    if sensor.name == "terrain_scan":
+      sensor.debug_vis = False
+  cfg.observations["actor"].terms["height_scan"] = ObservationTermCfg(
+    func=StudentHeightMap,
+    params={"sensor_name": "student_map_probe", "map_cfg": map_cfg,
+            "return_history": False},
+    clip=SCAN_CLIP,
+  )
+  return cfg
+
+
+def g1_flat_corrupted_heightmap_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Flat walking with the ROS-like student map as the 693-value actor scan."""
+  return use_student_actor_scan(g1_flat_heightmap_env_cfg(play=play))
+
 
 def g1_rough_heightmap_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   """Rough terrain for continuing a G1-Flat-HeightMap walking checkpoint.

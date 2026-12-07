@@ -33,12 +33,27 @@ TEACHER_MAX_YAW = 0.50
 TEACHER_HEADING_GAIN = 1.0
 SPEED_KP = 0.8
 SPEED_FILTER_SECONDS = 0.30
+# Small forward-speed PI boost for the smoothed route. The integral is bounded
+# and disabled while the robot is turning toward the path.
+SPEED_PI_KP = 0.15
+SPEED_PI_KI = 0.10
+SPEED_PI_INTEGRAL_LIMIT = 1.5
+SPEED_PI_MAX_BOOST = 0.15
+SPEED_PI_MAX_HEADING_ERROR = math.radians(20)
 YAW_RATE_KP = 0.8
 YAW_RATE_FILTER_SECONDS = 0.30
 # Simplified mode turns in place once heading error exceeds the enter band, and
 # starts walking again only after it is back inside the exit band.
 SIMPLIFIED_TURN_ENTER = math.radians(10)
 SIMPLIFIED_TURN_EXIT = math.radians(4)
+
+
+def without_waypoint(route: dict, waypoint_id: str) -> dict:
+  """Return a route without one waypoint; leave the editable route file intact."""
+  points = [point for point in route["waypoints"] if point["id"] != waypoint_id]
+  if len(points) != len(route["waypoints"]) - 1:
+    raise ValueError(f"Route must contain exactly one {waypoint_id} waypoint")
+  return {**route, "waypoints": points}
 
 
 def obstacle_mask(heights: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -92,6 +107,20 @@ def load_route(path: Path = ROUTE) -> dict:
   if len(points) < 2 or len({p["id"] for p in points}) != len(points):
     raise ValueError("Route must have at least two waypoints with unique IDs")
   return route
+
+
+def path_xy(point: dict) -> np.ndarray:
+  """Route point, which may sit inside a target circle away from a wall."""
+  return np.array([point.get("path_x", point["x"]),
+                   point.get("path_y", point["y"])], dtype=float)
+
+
+def _route_coords(route: dict) -> np.ndarray:
+  coords = np.array([path_xy(p) for p in route["waypoints"]])
+  for p, coord in zip(route["waypoints"], coords):
+    if p["kind"] in {"goal", "end"} and np.linalg.norm(coord - [p["x"], p["y"]]) > float(route["goal_radius_m"]):
+      raise ValueError(f"Route point for {p['id']} leaves its target circle")
+  return coords
 
 
 def _line(a: np.ndarray, b: np.ndarray, step: float) -> np.ndarray:
@@ -153,7 +182,7 @@ def start_before_waypoint(route: dict, course: CourseMap, path: RoutePath,
   point = next((p for p in route["waypoints"] if p["id"] == waypoint_id), None)
   if point is None:
     raise ValueError(f"Unknown route waypoint {waypoint_id!r}")
-  target = np.array([point["x"], point["y"]])
+  target = path_xy(point)
   index = int(np.argmin(np.linalg.norm(path.xy - target, axis=1)))
   progress_s = max(0.0, float(path.s[index]) - lead_m)
   xy = path.point_at(progress_s)
@@ -164,7 +193,7 @@ def start_before_waypoint(route: dict, course: CourseMap, path: RoutePath,
     face = next((p for p in route["waypoints"] if p["id"] == face_waypoint), None)
     if face is None:
       raise ValueError(f"Unknown route waypoint {face_waypoint!r}")
-    delta = np.array([face["x"], face["y"]]) - xy
+    delta = path_xy(face) - xy
     if float(np.linalg.norm(delta)) < 1e-6:
       raise ValueError("Face waypoint is at the spawn point")
     yaw = math.atan2(float(delta[1]), float(delta[0]))
@@ -177,7 +206,7 @@ def start_before_waypoint(route: dict, course: CourseMap, path: RoutePath,
 def build_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath, list[str]]:
   """Smooth free via-point corners and reject any resulting path near a wall."""
   points = route["waypoints"]
-  coords = np.array([[p["x"], p["y"]] for p in points], dtype=float)
+  coords = _route_coords(route)
   if (np.linalg.norm(np.diff(coords, axis=0), axis=1) < 1e-6).any():
     raise ValueError("Consecutive waypoints must differ")
   margin = float(route["wall_clearance_m"])
@@ -230,7 +259,7 @@ def build_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath, l
 def build_waypoint_paths(route: dict, course: CourseMap) -> tuple[RoutePath, RoutePath]:
   """Straight segments through every waypoint, with no corner smoothing."""
   points = route["waypoints"]
-  coords = np.array([[p["x"], p["y"]] for p in points], dtype=float)
+  coords = _route_coords(route)
   if (np.linalg.norm(np.diff(coords, axis=0), axis=1) < 1e-6).any():
     raise ValueError("Consecutive waypoints must differ")
   step = course.res / 2
@@ -301,6 +330,7 @@ class RouteFollower:
     self.target_vx = 0.0
     self.target_yaw_rate = 0.0
     self.filtered_vx: float | None = None
+    self.speed_error_integral = 0.0
     self.filtered_yaw_rate: float | None = None
     self._turning = False
     self.segment_index = self._segment_index_at(start_s, phase) if self.simplified else 0
@@ -315,7 +345,7 @@ class RouteFollower:
     points = self.route["waypoints"]
     if phase == "return":
       points = list(reversed(points))
-    coords = [np.array([p["x"], p["y"]], dtype=float) for p in points]
+    coords = [path_xy(p) for p in points]
     return list(zip(coords, coords[1:]))
 
   def _segment_index_at(self, distance: float, phase: str) -> int:
@@ -336,6 +366,7 @@ class RouteFollower:
       if np.linalg.norm(cad_xy - [goal["x"], goal["y"]]) > self.radius:
         break
       self.goal_index += 1
+      self.speed_error_integral = 0.0
     if self.goal_index < len(goals):
       return
     if self.phase == "outbound":
@@ -343,6 +374,7 @@ class RouteFollower:
       self.progress_s = 0.0
       self.goal_index = 0
       self.filtered_vx = None
+      self.speed_error_integral = 0.0
       self.filtered_yaw_rate = None
       self._turning = False
       self.segment_index = 0
@@ -390,17 +422,24 @@ class RouteFollower:
     self.target_vx = vx
     if measured_vx is not None:
       # Filter gait oscillations before feeding body-frame speed back to the route follower.
-      # Feedback may ease off when the body is faster than the path. It must not raise the
-      # command when the robot slows down or walks backward.
       if self.filtered_vx is None:
         self.filtered_vx = vx  # start at the target to avoid a launch-time jump
       else:
         alpha = 1.0 - math.exp(-dt / SPEED_FILTER_SECONDS)
         self.filtered_vx += alpha * (measured_vx - self.filtered_vx)
-      corrected = vx + SPEED_KP * (vx - self.filtered_vx)
-      vx = float(np.clip(corrected, TEACHER_MIN_VX, self.target_vx))
+      error = vx - self.filtered_vx
+      can_boost = abs(heading_error) <= SPEED_PI_MAX_HEADING_ERROR
+      if can_boost and error > 0.0 and vx < TEACHER_MAX_VX:
+        self.speed_error_integral = min(
+          self.speed_error_integral + error * max(dt, 0.0), SPEED_PI_INTEGRAL_LIMIT)
+      else:
+        self.speed_error_integral = 0.0
+      corrected = vx + SPEED_PI_KP * error + SPEED_PI_KI * self.speed_error_integral
+      ceiling = min(TEACHER_MAX_VX, vx + SPEED_PI_MAX_BOOST) if can_boost else vx
+      vx = float(np.clip(corrected, TEACHER_MIN_VX, ceiling))
     else:
       self.filtered_vx = None
+      self.speed_error_integral = 0.0
     target_yaw_rate = float(np.clip(
       TEACHER_HEADING_GAIN * heading_error, -TEACHER_MAX_YAW, TEACHER_MAX_YAW))
     self.target_yaw_rate = target_yaw_rate

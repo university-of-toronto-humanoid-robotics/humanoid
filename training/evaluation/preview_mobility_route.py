@@ -16,7 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, FancyArrowPatch
 import numpy as np
-from route import CourseMap, build_paths, load_route, obstacle_mask
+from route import CourseMap, build_paths, load_route, obstacle_mask, path_xy
 
 
 EVALUATION = Path(__file__).resolve().parent
@@ -27,9 +27,11 @@ DEFAULT_OUTPUT = EVALUATION / "mobility_route_preview.png"
 
 
 def sample_segment(a: dict, b: dict, step: float) -> tuple[np.ndarray, np.ndarray]:
-  length = float(np.hypot(b["x"] - a["x"], b["y"] - a["y"]))
+  start, end = path_xy(a), path_xy(b)
+  length = float(np.linalg.norm(end - start))
   t = np.linspace(0.0, 1.0, max(2, int(np.ceil(length / step)) + 1))
-  return a["x"] + t * (b["x"] - a["x"]), a["y"] + t * (b["y"] - a["y"])
+  xy = start + t[:, None] * (end - start)
+  return xy[:, 0], xy[:, 1]
 
 
 def route_clearances(
@@ -46,27 +48,33 @@ def route_clearances(
   return results
 
 
-def draw_panel(ax, points: list[dict], path_xy: np.ndarray, heights: np.ndarray, blocked: np.ndarray,
+def draw_panel(ax, points: list[dict], route_line: np.ndarray, heights: np.ndarray, blocked: np.ndarray,
                x0: float, y0: float, res: float, title: str, color: str,
                radius: float) -> None:
   extent = (x0, x0 + heights.shape[0] * res, y0, y0 + heights.shape[1] * res)
   ax.imshow(heights.T, origin="lower", extent=extent, cmap="terrain", vmin=-0.05, vmax=1.15)
   ax.imshow(np.ma.masked_where(~blocked, blocked).T, origin="lower", extent=extent,
             cmap="Greys", vmin=0, vmax=1, alpha=0.45)
-  xy = np.array([[p["x"], p["y"]] for p in points])
-  ax.plot(path_xy[:, 0], path_xy[:, 1], color=color, linewidth=2.2, zorder=4)
+  xy = np.array([path_xy(p) for p in points])
+  ax.plot(route_line[:, 0], route_line[:, 1], color=color, linewidth=2.2, zorder=4)
   for a, b in zip(xy, xy[1:]):
     if np.linalg.norm(b - a) >= 0.25:
       ax.add_patch(FancyArrowPatch(a + 0.42 * (b - a), a + 0.67 * (b - a),
                                    arrowstyle="-|>", mutation_scale=10,
                                    color=color, linewidth=1.5, zorder=6))
   for index, p in enumerate(points):
+    route_point = path_xy(p)
     if p["kind"] in {"goal", "end"}:
       ax.add_patch(Circle((p["x"], p["y"]), radius, facecolor="#ffe65c",
                           edgecolor="#332500", linewidth=1, alpha=0.55, zorder=5))
-    ax.scatter(p["x"], p["y"], s=21, c=color, edgecolors="white", linewidths=0.5, zorder=7)
+      if np.linalg.norm(route_point - [p["x"], p["y"]]) > 1e-6:
+        ax.plot([p["x"], route_point[0]], [p["y"], route_point[1]],
+                color="#332500", linestyle=":", linewidth=1, zorder=6)
+        ax.scatter(p["x"], p["y"], s=13, c="#332500", marker="x", zorder=7)
+    ax.scatter(route_point[0], route_point[1], s=21, c=color,
+               edgecolors="white", linewidths=0.5, zorder=7)
     dy = 11 if index % 2 == 0 else -13
-    ax.annotate(p["id"], (p["x"], p["y"]), xytext=(0, dy), textcoords="offset points",
+    ax.annotate(p["id"], route_point, xytext=(0, dy), textcoords="offset points",
                 ha="center", va="center", fontsize=7.5, fontweight="bold", zorder=8,
                 bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 0.8})
   ax.set_title(title)
@@ -103,9 +111,12 @@ def main() -> None:
   segments = route_clearances(points, clearance, x0, y0, res)
   outbound, returning, smoothed = build_paths(route, course)
 
-  print("Waypoint centres (CAD frame, metres):")
+  print("Waypoints (CAD frame, metres; route point shown separately when offset):")
   for p in points:
-    print(f"  {p['id']:>3}  ({p['x']:5.2f}, {p['y']:4.2f})  {p['name']}")
+    route_point = path_xy(p)
+    offset = (f"  route ({route_point[0]:.2f}, {route_point[1]:.2f})"
+              if np.linalg.norm(route_point - [p["x"], p["y"]]) > 1e-6 else "")
+    print(f"  {p['id']:>3}  ({p['x']:5.2f}, {p['y']:4.2f}){offset}  {p['name']}")
   print(f"\n2D wall/fixture clearance screen (required >= {margin:.2f} m):")
   for start, end, distance in segments:
     status = "OK" if distance >= margin else "FAIL"

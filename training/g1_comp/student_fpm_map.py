@@ -7,6 +7,9 @@ import torch
 from .student_mapping.observation import StudentHeightMap
 
 
+FPM_MAP_WARMUP_S = 1.4  # Five 3 Hz scans need ~1.36 s on the 20 ms control clock.
+
+
 class FpmHeightMap(StudentHeightMap):
   def __init__(self, cfg, env):
     super().__init__(cfg, env)

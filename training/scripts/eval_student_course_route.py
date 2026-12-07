@@ -13,6 +13,7 @@ Viser under Camera Feeds. The green ground footprint follows that camera.
 from __future__ import annotations
 
 import argparse
+import math
 from datetime import datetime
 from pathlib import Path
 
@@ -20,13 +21,14 @@ import _setup  # noqa: F401  (registers the course task)
 import torch
 
 from evaluation.route import (ROUTE, CourseMap, build_paths, build_waypoint_paths,
-                              load_route, start_before_waypoint)
+                              load_route, start_before_waypoint, without_waypoint)
 from evaluation.student_course import student_course_env_cfg
+from evaluation.fpm_patch_viewer import FpmPatchOverlay
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
 from g1_comp.camera import head_camera_cfg
 from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
 from g1_comp.student_fpm_actor import FpmStudentActor
-from g1_comp.student_fpm_map import attach_fpm_observations
+from g1_comp.student_fpm_map import FPM_MAP_WARMUP_S, attach_fpm_observations
 from g1_comp.student_depth import DEPTH_PITCH_DEG, attach_student_depth
 from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
@@ -55,6 +57,36 @@ class StudentRouteViewer(StudentMapOverlay, RouteViewer):
     self._server.flush()
 
 
+class FpmStudentRouteViewer(FpmPatchOverlay, StudentRouteViewer):
+  """Show the FPM student's predicted footholds and current map crops."""
+
+
+class FpmWarmupRouteEvaluation(RouteEvaluation):
+  """Hold the route command at zero until five FPM scans have accumulated."""
+
+  def start_trial(self) -> None:
+    super().start_trial()
+    self._map_warmup_steps = math.ceil(FPM_MAP_WARMUP_S / self.base.step_dt)
+
+  def step(self) -> None:
+    if self.status != "running":
+      return
+    if self.step_count >= self._map_warmup_steps:
+      super().step()
+      return
+    # Advance physics and the map, but do not advance the route follower.
+    self._write_command(0, 0, 0)
+    with torch.inference_mode():
+      obs = self.env.get_observations()
+      action = self.policy(obs)
+      _, _, dones, _ = self.env.step(action)
+    self.step_count += 1
+    if bool(dones[0].item()):
+      self.finish("fall" if bool(self.base.reset_terminated[0].item()) else "env_timeout")
+    elif self.step_count * self.base.step_dt >= self.max_seconds:
+      self.finish("timeout")
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--checkpoint", type=Path, required=True,
@@ -62,6 +94,8 @@ def main() -> None:
   parser.add_argument("--map-mode", choices=("clean", "corrupted", "corrupted-mid-leg-cap"),
                       default="corrupted")
   parser.add_argument("--route", type=Path, default=ROUTE)
+  parser.add_argument("--skip-a1", action="store_true",
+                      help="Remove A1 from the route and go directly from P4 to A2")
   parser.add_argument("--start-waypoint", help="Start before an outbound route waypoint, e.g. P8")
   parser.add_argument("--start-direction", choices=("outbound", "return"), default="outbound")
   parser.add_argument("--start-lead-m", type=float, default=0.5,
@@ -117,6 +151,10 @@ def main() -> None:
   map_cfg = StudentMapCfg(**saved["map_config"]) if "map_config" in saved else None
 
   route = load_route(args.route)
+  if args.skip_a1:
+    if args.start_waypoint == "A1" or args.face_waypoint == "A1":
+      parser.error("A1 cannot be a start or facing waypoint with --skip-a1")
+    route = without_waypoint(route, "A1")
   course = CourseMap.load()
   if args.simplified:
     outbound, returning = build_waypoint_paths(route, course)
@@ -162,16 +200,18 @@ def main() -> None:
     policy.eval()
     output = (args.output or TRAINING / "logs" / "student_route_eval" /
               (datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + "_" + args.map_mode))
-    evaluator = RouteEvaluation(env, StudentMapPolicy(policy), route, course, outbound, returning,
-                                output, args.max_seconds, record_metrics=not args.no_log,
-                                start_s=start.progress_s if start else 0.0,
-                                simplified=args.simplified, start_phase=args.start_direction,
-                                stop_after_m=args.stop_after_m)
+    evaluator_cls = FpmWarmupRouteEvaluation if actor_cls is FpmStudentActor else RouteEvaluation
+    evaluator = evaluator_cls(env, StudentMapPolicy(policy), route, course, outbound, returning,
+                              output, args.max_seconds, record_metrics=not args.no_log,
+                              start_s=start.progress_s if start else 0.0,
+                              simplified=args.simplified, start_phase=args.start_direction,
+                              stop_after_m=args.stop_after_m)
     evaluator.checkpoint = args.checkpoint.resolve()
     evaluator.route_path = args.route.resolve()
     try:
       if args.viewer == "viser":
-        viewer = StudentRouteViewer(evaluator)
+        viewer_cls = FpmStudentRouteViewer if actor_cls is FpmStudentActor else StudentRouteViewer
+        viewer = viewer_cls(evaluator)
         if args.map_mode == "clean":
           viewer.map_heading = "Ground truth elevation map"
           viewer.map_description = "Exact terrain heights, including the 0.6 m circle"

@@ -23,7 +23,7 @@ from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommand
 from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul, wrap_to_pi
 
-from evaluation.route import (COURSE_START_XY, CourseMap, build_paths, load_route,
+from evaluation.route import (COURSE_START_XY, CourseMap, build_paths, load_route, path_xy,
                               CRUISE_SPEED, DOOR_SPEED, RAMP_SPEED, STAIR_SPEED,
                               TEACHER_MIN_VX, TEACHER_MAX_VX, TEACHER_MAX_VY,
                               TEACHER_MAX_YAW, TEACHER_HEADING_GAIN, SPEED_KP,
@@ -51,7 +51,7 @@ def _route_data() -> tuple[np.ndarray, ...]:
   for p in route["waypoints"]:
     if p["id"] == "P9":  # mid-stair reset leaves one foot inside a riser
       continue
-    target = np.array([p["x"], p["y"]])
+    target = path_xy(p)
     index = int(np.linalg.norm(outbound.xy - target, axis=1).argmin())
     candidates = range(max(0, index - 90), min(len(outbound.xy), index + 91), 3)
     valid = []
@@ -77,8 +77,10 @@ def _route_data() -> tuple[np.ndarray, ...]:
     raise ValueError("Too few collision-screened route starts on the CAD course")
   if len(set(buckets)) != 6:
     raise ValueError("Course starts do not cover all six route regions")
-  waypoint_s = np.array([outbound.s[np.linalg.norm(outbound.xy - [p["x"], p["y"]],
+  waypoint_s = np.array([outbound.s[np.linalg.norm(outbound.xy - path_xy(p),
                                                axis=1).argmin()] for p in route["waypoints"]], np.float32)
+  # Arrival still uses the target-circle centre; the route arcs pass through
+  # the inset navigation points when a target lies close to a wall.
   waypoint_xy = np.array([[p["x"], p["y"]] for p in route["waypoints"]], np.float32)
   return (outbound.xy.astype(np.float32), outbound.s.astype(np.float32),
           np.array(selected, np.float32), waypoint_s, waypoint_xy,

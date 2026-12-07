@@ -18,11 +18,13 @@ class StudentMapPolicy:
   def __init__(self, actor):
     self.actor = actor
     self.current_map: np.ndarray | None = None
+    self.current_observation: torch.Tensor | None = None
 
   def __call__(self, obs):
     values = obs["student"]
     start = self.actor.STATE_DIM
     self.current_map = values[0, start:start + 33 * 21].detach().cpu().numpy().copy()
+    self.current_observation = values[0:1].detach().clone()
     return self.actor(obs)
 
 

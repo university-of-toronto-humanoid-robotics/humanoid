@@ -204,4 +204,49 @@ if os.environ.get("G1_ROS") == "1":
 
   attach_ros_bridge()
 
+if len(sys.argv) > 1 and sys.argv[1] == "G1-Flat-Corrupted-HeightMap":
+  import mjlab.viewer as _mjlab_viewer
+  from evaluation.student_map_viewer import StudentMapOverlay
+
+  class _LegacyMapPolicy:
+    """Capture the exact actor scan passed to an older 791-input MLP."""
+
+    def __init__(self, actor):
+      self.actor = actor
+      self.current_map = None
+
+    def __call__(self, obs):
+      # The legacy MLP receives lateral-major order; the overlay plots
+      # longitudinal rows. Reorder only the visualization, not the actor input.
+      raw = obs["actor"][0, -693:].detach().cpu().numpy()
+      self.current_map = raw.reshape(21, 33).T.ravel().copy()
+      return self.actor(obs)
+
+  class _FlatCorruptedMapViser(StudentMapOverlay, _mjlab_viewer.ViserPlayViewer):
+    map_heading = "Corrupted actor elevation map"
+    map_description = "The walking policy's 693 scan values, reordered for display"
+
+    def __init__(self, env, policy, *args, **kwargs):
+      super().__init__(env, _LegacyMapPolicy(policy), *args, **kwargs)
+
+    def sync_env_to_viewer(self):
+      super().sync_env_to_viewer()
+      mapper = self.env.unwrapped.observation_manager.get_term_cfg(
+        "actor", "height_scan").func
+      if self.policy.current_map is None or mapper.last_source is None:
+        return
+      sources = mapper.last_source[0].reshape(21, 33).T.reshape(-1).cpu().numpy()
+      palette = np.array(((55, 220, 145), (255, 160, 40), (180, 120, 255)),
+                         dtype=np.uint8)
+      self._map_points.colors = palette[sources]
+      counts = np.bincount(sources, minlength=3) / len(sources) * 100
+      self._map_info.content = (
+        f"Actor map height range: {np.ptp(self.policy.current_map):.3f} m. "
+        f"Green: measured {counts[0]:.0f}%; orange: foot estimate "
+        f"{counts[1]:.0f}%; purple: inpainted {counts[2]:.0f}%. "
+        "Dot positions show the actual noisy heights passed to the policy."
+      )
+
+  _mjlab_viewer.ViserPlayViewer = _FlatCorruptedMapViser
+
 runpy.run_path(str(_setup.UNITREE / "scripts" / "play.py"), run_name="__main__")

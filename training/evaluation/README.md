@@ -3,7 +3,12 @@
 This runs a compatible G1 height-map checkpoint through the competition course
 along the predetermined outbound and return route in `mobility_route.json`. A
 pure-pursuit-style look-ahead controller turns the route into velocity commands;
-proportional feedback adjusts forward and yaw commands toward their target speeds.
+bounded PI feedback adjusts forward speed when the robot persistently lags the
+route target; proportional feedback adjusts yaw. The forward boost is limited
+to 0.15 m/s above the route target and remains inside the policy's 0.8 m/s
+command range.
+Pass `--skip-a1` to either competition evaluation script to remove A1 from the
+outbound and return routes; the route then goes directly from P4 to A2.
 
 ## Run with a checkpoint
 
@@ -60,7 +65,11 @@ has the same policy observation and action layout.
 
 With logging enabled, the evaluator saves step-by-step CSV data, a JSON trial
 summary, and a copy of the route. The route waypoints can be edited in
-`mobility_route.json`.
+`mobility_route.json`. For targets near walls, `x`/`y` remain the estimated
+target-circle centre while optional `path_x`/`path_y` move the route point
+inside that circle. The preview marks the centre with an X and the route point
+with a coloured dot. The clearance check measures the robot centre in 2D;
+it does not guarantee full-body clearance.
 
 **Map input:** The policy currently receives a ground-truth terrain height map
 from simulation. Observation noise and mapping errors are disabled in this
@@ -102,6 +111,10 @@ estimated floor height. `corrupted-mid-leg-cap` keeps that noise and history
 but caps surface heights at the midpoint between the pelvis and the average
 knee-joint height, measured from the current robot pose.
 It is an evaluation diagnostic; the policy was trained without this cap.
+For FPM checkpoints, Viser shows the two current 7×7 foothold crops by default.
+Use **FPM foothold crops → Show full current map (diagnostic)** to compare them
+with all 693 policy map samples. The crop panel reports what fraction came from
+measurements, foot-height fallback, or inpainting.
 `clean` supplies the exact current scan in all five CNN map channels as a
 diagnostic upper bound. Map-only students use the 3,679-input observation
 layout and 29 joint actions.

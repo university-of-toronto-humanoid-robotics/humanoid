@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 import torch
 
 from evaluation.camera_footprint import ground_footprint_corners
+from evaluation.fpm_patch_viewer import FpmPatchOverlay
 from evaluation.student_course import add_student_observations
 from evaluation.student_map_viewer import StudentMapOverlay, StudentMapPolicy
 from g1_comp.camera import CAMERA_PITCH, head_camera_cfg, set_head_camera_pitch
@@ -19,7 +21,7 @@ from g1_comp.env_cfgs import g1_flat_heightmap_env_cfg
 from g1_comp.rpl import rpl_env_cfg, rpl_maze_env_cfg
 from g1_comp.student_actor import LegacyTemporalStudentActor, TemporalStudentActor
 from g1_comp.student_fpm_actor import FpmStudentActor
-from g1_comp.student_fpm_map import attach_fpm_observations
+from g1_comp.student_fpm_map import FPM_MAP_WARMUP_S, attach_fpm_observations
 from g1_comp.student_depth import DEPTH_PITCH_DEG, SENSOR_NAME, attach_student_depth
 from g1_comp.student_depth_actor import DepthStudentActor
 from g1_comp.student_mapping.observation import StudentMapCfg
@@ -106,6 +108,29 @@ class StudentMapViserViewer(StudentMapOverlay, ViserPlayViewer):
     self._camera_footprint.visible = True
 
 
+class FpmStudentMapViserViewer(FpmPatchOverlay, StudentMapViserViewer):
+  """Add the FPM actor's two predicted foothold crops to the map view."""
+
+
+class FpmWarmupVecEnv(RslRlVecEnvWrapper):
+  """Keep FPM playback commands at zero while its five-map history fills."""
+
+  def get_observations(self):
+    twist = self.unwrapped.command_manager.get_term("twist")
+    warmup_steps = math.ceil(FPM_MAP_WARMUP_S / self.unwrapped.step_dt)
+    holding = self.episode_length_buf < warmup_steps
+    if holding.any():
+      twist.time_left[holding] = 1e9
+      twist.is_heading_env[holding] = False
+      twist.is_standing_env[holding] = True
+      twist.vel_command_b[holding] = 0
+    releasing = self.episode_length_buf == warmup_steps
+    if releasing.any():
+      twist.is_standing_env[releasing] = False
+      twist.time_left[releasing] = 0  # resample after this control step
+    return super().get_observations()
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("feature", choices=FEATURES_V2)
@@ -190,8 +215,10 @@ def main() -> None:
   cfg.scene.num_envs = 1
   cfg.seed = args.seed
   agent_cfg = load_rl_cfg(TASKS[args.feature])
-  env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device="cpu"),
-                           clip_actions=agent_cfg.clip_actions)
+  wrapper_cls = (FpmWarmupVecEnv if actor_cls is FpmStudentActor and not args.stand_still
+                 else RslRlVecEnvWrapper)
+  env = wrapper_cls(ManagerBasedRlEnv(cfg=cfg, device="cpu"),
+                    clip_actions=agent_cfg.clip_actions)
   try:
     obs = env.get_observations()
     policy = actor_cls(obs, {"student": ["student"]}, "student").to("cpu")
@@ -204,7 +231,8 @@ def main() -> None:
           f"{' with zero velocity command' if args.stand_still else ''}"
           f"{' and 64x64 depth camera' if args.head_camera or actor_cls is DepthStudentActor else ''}", flush=True)
     if args.viewer == "viser":
-      viewer = StudentMapViserViewer(env, StudentMapPolicy(policy))
+      viewer_cls = FpmStudentMapViserViewer if actor_cls is FpmStudentActor else StudentMapViserViewer
+      viewer = viewer_cls(env, StudentMapPolicy(policy))
       if args.map_mode == "clean":
         viewer.map_heading = "Ground truth elevation map"
         viewer.map_description = "Exact terrain heights, including the 0.6 m circle"
@@ -218,6 +246,8 @@ def main() -> None:
     else:
       with torch.inference_mode():
         for _ in range(args.steps):
+          if actor_cls is FpmStudentActor:
+            obs = env.get_observations()
           obs, _, _, _ = env.step(policy(obs))
       print(f"Completed {args.steps} steps", flush=True)
   finally:

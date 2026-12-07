@@ -36,6 +36,7 @@ from .env_cfgs import (
   g1_comp_flat_env_cfg,
   g1_comp_ppo_runner_cfg,
   g1_comp_rough_env_cfg,
+  g1_flat_corrupted_heightmap_env_cfg,
   g1_flat_heightmap_env_cfg,
   g1_flat_heightmap_ppo_runner_cfg,
   g1_rough_heightmap_env_cfg,
@@ -55,6 +56,14 @@ register_mjlab_task(
   task_id="G1-Flat-HeightMap",
   env_cfg=g1_flat_heightmap_env_cfg(),
   play_env_cfg=g1_flat_heightmap_env_cfg(play=True),
+  rl_cfg=g1_flat_heightmap_ppo_runner_cfg(),
+  runner_cls=VelocityOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id="G1-Flat-Corrupted-HeightMap",
+  env_cfg=g1_flat_corrupted_heightmap_env_cfg(),
+  play_env_cfg=g1_flat_corrupted_heightmap_env_cfg(play=True),
   rl_cfg=g1_flat_heightmap_ppo_runner_cfg(),
   runner_cls=VelocityOnPolicyRunner,
 )

@@ -31,6 +31,7 @@ from evaluation.route import (
   build_waypoint_paths,
   load_route,
   start_before_waypoint,
+  without_waypoint,
 )
 from g1_comp.camera import fpv_enabled, head_camera_cfg
 from g1_comp.student_depth import SENSOR_NAME
@@ -478,6 +479,10 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
   parser.add_argument("--route", type=Path, default=ROUTE)
+  parser.add_argument("--skip-a1", action="store_true",
+                      help="Remove A1 from the route and go directly from P4 to A2")
+  parser.add_argument("--noisy-map", action="store_true",
+                      help="Give the actor the ROS-like student height map instead of the clean scan")
   parser.add_argument("--start-waypoint", help="Start before an outbound route waypoint, e.g. P8")
   parser.add_argument("--start-lead-m", type=float, default=0.5,
                       help="Distance before the chosen waypoint; 0 starts at it (default: 0.5)")
@@ -501,6 +506,10 @@ def main() -> None:
     parser.error("--face-waypoint requires --start-waypoint")
 
   route = load_route(args.route)
+  if args.skip_a1:
+    if args.start_waypoint == "A1" or args.face_waypoint == "A1":
+      parser.error("A1 cannot be a start or facing waypoint with --skip-a1")
+    route = without_waypoint(route, "A1")
   course = CourseMap.load()
   if args.simplified:
     outbound, returning = build_waypoint_paths(route, course)
@@ -513,6 +522,10 @@ def main() -> None:
   print(f"Route: {outbound.length:.2f} m out, {returning.length:.2f} m back; "
         f"{'straight segments and in-place turns' if args.simplified else 'smoothed corners: ' + (', '.join(smoothed) or 'none')}")
   cfg = load_env_cfg(TASK, play=True)
+  if args.noisy_map:
+    from g1_comp.env_cfgs import use_student_actor_scan
+    use_student_actor_scan(cfg)
+    print("Actor height map: ROS-like student map.")
   if args.head_camera or fpv_enabled():
     if not any(sensor.name == "head_camera" for sensor in cfg.scene.sensors or ()):
       cfg.scene.sensors = (cfg.scene.sensors or ()) + (head_camera_cfg(),)
