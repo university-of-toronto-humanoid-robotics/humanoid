@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from height_scan.scan import N_POINTS
+from height_scan.scan import N_ACROSS, N_ALONG, N_POINTS
 from policy import g1, lowcmd
-from policy.walk_policy import RslRlG1Flat, RslRlG1HeightMap, gravity_in_body
+from policy.walk_policy import RslRlG1Flat, RslRlG1HeightMap, TemporalStudent, gravity_in_body
 
 N = 29
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
@@ -112,3 +112,95 @@ def test_heightmap_policy_appends_the_scan():
 def test_wrong_size_checkpoint_is_refused():
     with pytest.raises(ValueError, match='793'):
         RslRlG1HeightMap(*actor(793, np.random.default_rng(4)))
+
+
+class FakeNet:
+    """Stands in for the student's TorchScript network: remembers its inputs, returns fixed actions."""
+
+    def __init__(self, rng):
+        self.action, self.inputs = rng.normal(size=N), []
+
+    def __call__(self, x):
+        self.inputs.append(np.array(x))
+        return self.action
+
+
+def student_scans(obs):
+    return obs[TemporalStudent.N_STATE:].reshape(TemporalStudent.N_SCANS, N_ALONG, N_ACROSS)
+
+
+def training_scan_history(scans, map_hz=3.0, dt=0.02):
+    """A port of StudentHeightMap's history (training/g1_comp/student_mapping/observation.py, kartik/rpl), one env:
+    on a map update the newest scan is pushed; the observation is the scan now and history slots 1..4."""
+    history, last_map_time, fresh, out = np.zeros((5, N_POINTS)), -1e6, True, []
+    for step, scan in enumerate(scans):
+        now = step * dt
+        current = scan.reshape(N_ACROSS, N_ALONG).T.reshape(-1)    # ROS [21][33] -> student [33][21]
+        if now - last_map_time >= 1 / map_hz or fresh:
+            history[1:] = history[:-1].copy()
+            history[0] = current
+            if fresh:
+                history[:] = current
+            last_map_time, fresh = now, False
+        out.append(np.concatenate([current[None], history[1:5]]))
+    return out
+
+
+def test_student_state_is_the_flat_layout_with_five_joint_positions():
+    rng = np.random.default_rng(5)
+    policy = TemporalStudent(FakeNet(rng))
+    gyro, vel, command = rng.normal(size=3), rng.normal(size=N), np.array([0.5, 0.0, 0.1])
+    scan = rng.uniform(0.5, 1.0, N_POINTS)
+    positions = [rng.normal(size=N) for _ in range(7)]
+    for i, pos in enumerate(positions):
+        obs = policy.observation(gyro, UPRIGHT, pos, vel, command, scan)
+        policy.steps += 1
+        assert len(obs) == 3679
+        assert obs[:3] == pytest.approx(gyro) and obs[3:6] == pytest.approx([0, 0, -1])
+        assert obs[6:9] == pytest.approx(command)
+        history = obs[11:11 + 5 * N].reshape(5, N)
+        expected = [positions[max(i - 4 + k, 0)] for k in range(5)]    # oldest first, the first frame repeated
+        assert history == pytest.approx(np.array(expected) - g1.default_pose())
+        assert obs[156:185] == pytest.approx(vel)
+        assert obs[185:214] == pytest.approx(np.zeros(N))
+
+
+def test_student_scan_is_transposed_to_along_by_across():
+    policy = TemporalStudent(FakeNet(np.random.default_rng(6)))
+    scan = np.arange(N_POINTS, dtype=float)        # /height_scan: index = across * 33 + along
+    obs = policy.observation(np.zeros(3), UPRIGHT, np.zeros(N), np.zeros(N), np.zeros(3), scan)
+    now = student_scans(obs)[0]
+    assert now.shape == (33, 21)
+    for along, across in [(0, 0), (32, 0), (0, 20), (12, 7)]:
+        assert now[along, across] == across * N_ALONG + along
+
+
+def test_student_scan_history_matches_training():
+    rng = np.random.default_rng(7)
+    scans = [rng.uniform(0.5, 1.0, N_POINTS) for _ in range(120)]
+    net = FakeNet(rng)
+    policy = TemporalStudent(net)
+    for scan in scans:
+        policy(np.zeros(3), UPRIGHT, g1.default_pose(), np.zeros(N), np.array([0.5, 0, 0]), scan)
+    for step, (got, want) in enumerate(zip(net.inputs[1:], training_scan_history(scans))):
+        assert student_scans(got).reshape(5, -1) == pytest.approx(want, abs=1e-6), f'step {step}'
+
+
+def test_student_action_targets_and_reset():
+    rng = np.random.default_rng(8)
+    net = FakeNet(rng)
+    policy = TemporalStudent(net)
+    args = (np.zeros(3), UPRIGHT, g1.default_pose(), np.zeros(N), np.array([0.5, 0, 0]), np.ones(N_POINTS))
+    target = policy(*args)
+    assert target == pytest.approx(g1.default_pose() + 0.25 * g1.effort() / g1.stiffness() * net.action)
+    assert net.inputs[-1].dtype == np.float32
+    policy(*args)
+    assert net.inputs[-1][185:214] == pytest.approx(net.action, abs=1e-6)
+    policy.reset()
+    assert policy.steps == 0 and policy.joint_history is None and policy.snapshots is None
+
+
+def test_student_network_of_the_wrong_size_is_refused():
+    with pytest.raises(ValueError, match='3679'):
+        TemporalStudent(lambda x: np.zeros(12))
+

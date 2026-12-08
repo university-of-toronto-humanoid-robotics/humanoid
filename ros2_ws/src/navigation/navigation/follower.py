@@ -36,7 +36,7 @@ FACING = 0.65        # rad: with the aim point further round than this, the robo
 MAX_SIDE = 0.3       # m/s of sidestep
 SLOW_NEAR = 0.40     # m from the next goal inside which the robot slows down ...
 SLOWEST = 0.4        # ... to at most this share of the speed
-SPEED_KP = 0.8       # extra m/s of command per m/s the robot walks slower than asked
+SPEED_KP = 0.8       # extra m/s of command per m/s the robot walks slower than asked (a zone's speed_kp overrides)
 SPEED_KI = 0.3       # extra m/s of command per m of distance it has fallen behind (the shortfall summed over time)
 DRAIN_S = 0.3        # s: once the robot keeps up, the summed shortfall drains away this fast
 KEEPING_UP = 0.05    # m/s: a robot this close to the speed asked for keeps up (the smoothed speed only creeps up)
@@ -75,6 +75,7 @@ class Follower:
         self.speed = self.turn = None   # the smoothed measurements, while they are being used
         self.behind = 0.0               # m: the speed shortfall summed over time (the I term's state)
         self.target_vx = self.target_wz = 0.0   # what the route asks for, before the speed feedback
+        self.last_vx = 0.0              # the last forward command, for a zone's max_accel
 
     @property
     def done(self):
@@ -156,13 +157,17 @@ class Follower:
             else:
                 self.behind *= np.exp(-dt / DRAIN_S)
             cap = self.cap(zone)
-            command = vx + SPEED_KP * shortfall + SPEED_KI * self.behind
+            kp = zone.speed_kp if zone and zone.speed_kp is not None else SPEED_KP
+            command = vx + kp * shortfall + SPEED_KI * self.behind
             if command > cap:   # at the cap: hold the sum where it just reaches it
-                self.behind = max(0.0, (cap - vx - SPEED_KP * shortfall) / SPEED_KI)
+                self.behind = max(0.0, (cap - vx - kp * shortfall) / SPEED_KI)
             vx = float(np.clip(command, 0.0, cap))
         else:
             self.speed, self.behind = None, 0.0
         vx = min(vx, self.cap(zone))
+        if zone and zone.max_accel is not None:
+            vx = min(vx, self.last_vx + zone.max_accel * dt)
+        self.last_vx = vx
         if measured_wz is not None:
             if self.turn is None:
                 self.turn = Smoothed(wz)

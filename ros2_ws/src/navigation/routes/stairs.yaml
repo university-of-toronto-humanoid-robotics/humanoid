@@ -1,8 +1,14 @@
-# Up the stairs only, for testing: from the flat section 0.6 m before the stairs (the spawn of
-# sim/scenarios/course_stairs.yaml) straight up the middle to the landing. The same stairs zone as full_course.yaml.
+# Up the stairs only, for testing: from the flat section in front of the stairs (the spawn of
+# sim/scenarios/course_stairs.yaml, 0.9 m before the first riser at x = 3.68) straight up the middle to the landing.
+# stairs_approach: a firm push (speed_kp 1.5, up to 0.65 m/s) if the robot is slow getting going, ending 0.3 m before
+#   the first riser so it meets the step at stair speed, not still charging.
+# stairs: a steady 0.4 m/s with a gentle push (speed_kp 0.4, at most 0.55 m/s) so a stall on a step still gets help.
+# Both rise at most 0.5 m/s^2, so the command never jumps. The 0.65 needs the navigator's max_speed raised:
+# bringup g1.launch.py max_speed:=0.8.
 speed: 0.30
 zones:
-  - {name: stairs, x: [2.3, 4.4], speed: 0.50, lookahead: 0.30}
+  - {name: stairs_approach, x: [4.0, 4.7], speed: 0.45, lookahead: 0.30, speed_kp: 1.5, max_speed: 0.65, max_accel: 0.5}
+  - {name: stairs, x: [2.3, 4.0], speed: 0.40, lookahead: 0.30, speed_kp: 0.4, max_speed: 0.55, max_accel: 0.5}
 waypoints:
   - {id: start, x: 4.6, y: 4.95, kind: start}
   - {id: top, x: 2.2, y: 4.95, kind: end}

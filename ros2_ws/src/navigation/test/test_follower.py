@@ -196,3 +196,28 @@ def test_without_speed_feedback_the_command_is_the_target():
     for k in range(int(10 / DT)):
         vx, _, wz = follower.update(k * DT, START, 2.0, 0.0, 0.0)
         assert vx == pytest.approx(follower.target_vx) and wz == pytest.approx(follower.target_wz)
+
+
+def stalled_commands(route, xy, seconds=4.0):
+    follower = Follower(route, (4.6, 4.95))
+    return [follower.update(k * DT, xy, np.pi, 0.0, 0.0)[0] for k in range(int(seconds / DT))]
+
+
+def test_stairs_approach_pushes_harder_than_the_stairs():
+    """stairs.yaml: on the flat before the first riser (x 3.68) a stalled robot gets speed_kp 1.5 and up to 0.65 m/s;
+    on the stairs speed_kp 0.4 and at most 0.55 m/s."""
+    route = load_route(ROUTES / 'stairs.yaml')
+    approach, stairs = route.zones
+    assert approach.speed_kp == 1.5 and stairs.speed_kp == 0.4
+    assert approach.x[0] >= 3.68 + 0.3          # the push ends before the robot reaches the step
+    foot, up = stalled_commands(route, (4.3, 4.95)), stalled_commands(route, (3.0, 4.95))
+    assert foot[int(1.5 / DT)] > up[int(1.5 / DT)]
+    assert max(foot) == pytest.approx(0.65) and max(up) <= 0.55 + 1e-9
+
+
+def test_max_accel_makes_the_command_rise_smoothly():
+    route = load_route(ROUTES / 'stairs.yaml')
+    commands = stalled_commands(route, (4.3, 4.95))
+    rises = np.diff([0.0] + commands)
+    assert max(rises) <= 0.5 * DT + 1e-9        # 0.5 m/s^2
+    assert commands[int(0.5 / DT)] < 0.3        # from a standstill it builds up over about a second

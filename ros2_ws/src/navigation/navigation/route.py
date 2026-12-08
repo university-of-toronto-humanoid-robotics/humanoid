@@ -17,7 +17,11 @@ The path is the straight lines through the waypoints, with each via's corner rou
 0.25 m before it) unless it has smooth: false. Goals are reached by walking past them; nothing stops and lines up.
 Without a start waypoint the path starts wherever the robot is when it starts the route.
 A zone's speed replaces the cruise speed while the pelvis is in its x band; lookahead (default LOOKAHEAD) is how far
-ahead the robot aims, max_speed (default MAX_SPEED) caps the command when the speed feedback pushes it up.
+ahead the robot aims, max_speed (default MAX_SPEED) caps the command when the speed feedback pushes it up, and speed_kp (default
+follower.SPEED_KP) is how hard the speed feedback pushes there: more where the robot must not stall, such as just
+before the stairs. max_accel (m/s^2, default none) limits how fast the forward command rises in the zone, so a
+push builds up smoothly instead of jumping (it can always drop at once). The navigator's own max_speed parameter
+caps every zone too.
 The frame is the course frame (sim/competition/README.md, the CAD's x and y); x and y are the pelvis's position.
 
 No ROS in here, so it can be tested on its own.
@@ -55,6 +59,8 @@ class Zone:
     lookahead: float = LOOKAHEAD
     max_speed: float = MAX_SPEED
     name: str = ''
+    speed_kp: float | None = None   # the speed loop's P gain here; None: follower.SPEED_KP
+    max_accel: float | None = None  # m/s^2: how fast the forward command may rise here; None: no limit
 
     def contains(self, xy):
         return self.x[0] <= xy[0] <= self.x[1]
@@ -101,7 +107,9 @@ def make_route(spec, name=''):
         raise ValueError(f'Route "{name}": only the first waypoint can be the start')
     waypoints[-1].kind = 'end'
     zones = [Zone(tuple(map(float, z['x'])), float(z['speed']), float(z.get('lookahead', LOOKAHEAD)),
-                  float(z.get('max_speed', MAX_SPEED)), z.get('name', '')) for z in spec.get('zones', [])]
+                  float(z.get('max_speed', MAX_SPEED)), z.get('name', ''),
+                  None if z.get('speed_kp') is None else float(z['speed_kp']),
+                  None if z.get('max_accel') is None else float(z['max_accel'])) for z in spec.get('zones', [])]
     return Route(waypoints, float(spec.get('speed', 0.30)), name, float(spec.get('goal_radius', 0.25)),
                  bool(spec.get('return', False)), zones)
 
