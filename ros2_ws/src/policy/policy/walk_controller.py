@@ -13,8 +13,12 @@ It moves through these states:
          gains can't balance the robot, so it must be on the gantry.
   walk   the policy is in charge. Entered from stand by itself; a policy that reads the terrain first waits for
          a scan.
-  damp   motors only resist motion, so the robot sinks down. Entered on a fault (the robot tipped over, or
-         /lowstate stopped) or a call to ~/stop. It stays here until the node is restarted.
+  damp   motors only resist motion, so the robot sinks down. Entered on a fault or a call to ~/stop. It stays here
+         until the node is restarted. The faults (see safety.py for how the limits were chosen): /lowstate stopped,
+         the pelvis tilted past max_tilt (0.5 rad, 29°), or a waist or arm joint moved faster than max_upper_speed
+         (15 rad/s).
+
+In stand and walk every position target is kept within target_margin (0.5 rad) of its joint's range (safety.py).
 
 Sim testing only: with allow_reset (off by default, and only ever set by bringup for a sim scenario with
 on_fall: respawn), ~/reset puts it back in wait from any state, so the sim can stand a fallen robot up again.
@@ -28,14 +32,13 @@ from std_msgs.msg import Float32MultiArray, String
 from std_srvs.srv import Trigger
 from unitree_hg.msg import LowCmd, LowState
 
-from policy import g1, lowcmd
-from policy.walk_policy import gravity_in_body, make_policy
+from policy import g1, lowcmd, safety
+from policy.walk_policy import make_policy
 
 N = len(g1.JOINTS)
 LOWSTATE_TIMEOUT = 0.1   # s without /lowstate before giving up
 COMMAND_TIMEOUT = 0.5    # s without /cmd_vel before standing still
 SCAN_TIMEOUT = 1.0       # s without /height_scan before standing still
-MAX_TILT = 1.0           # rad from upright before giving up: the robot is falling
 DAMP_KD = 3.0            # N m s/rad, the damping Unitree's own controller uses when passive
 MOTOR_ON = 1
 
@@ -49,6 +52,9 @@ class WalkController(Node):
         scan_topic = self.declare_parameter('scan_topic', '/height_scan').value
         self.stand_time = self.declare_parameter('stand_time', 2.0).value
         allow_reset = self.declare_parameter('allow_reset', False).value   # sim testing only: see the docstring
+        self.max_tilt = self.declare_parameter('max_tilt', safety.MAX_TILT).value
+        self.max_upper_speed = self.declare_parameter('max_upper_speed', safety.MAX_UPPER_SPEED).value
+        self.target_margin = self.declare_parameter('target_margin', safety.TARGET_MARGIN).value
         self.started = False
 
         self.policy = make_policy(kind, checkpoint)
@@ -146,8 +152,10 @@ class WalkController(Node):
         if self.state != 'damp':
             if not self.fresh(self.low_time, LOWSTATE_TIMEOUT):
                 self.set_state('damp', f'no /lowstate for {LOWSTATE_TIMEOUT} s')
-            elif gravity_in_body(quat)[2] > -np.cos(MAX_TILT):
-                self.set_state('damp', 'the robot tipped over')
+            else:
+                why = safety.fault(quat, joint_vel, self.max_tilt, self.max_upper_speed)
+                if why:
+                    self.set_state('damp', why)
 
         if self.state == 'stand':
             share = min((self.now() - self.stand_start) / max(self.stand_time, 1e-3), 1.0)
@@ -165,6 +173,14 @@ class WalkController(Node):
                                        throttle_duration_sec=2.0)
                 command = np.zeros(3)
             target = self.policy(gyro, quat, joint_pos, joint_vel, command, self.scan)
+
+        if self.state != 'damp':
+            clipped = safety.clip_targets(target, self.target_margin)
+            if not np.array_equal(clipped, target):
+                worst = int(np.argmax(np.abs(clipped - target)))
+                self.get_logger().warn(f'Clipped {g1.JOINTS[worst]} target {target[worst]:.2f} to '
+                                       f'{clipped[worst]:.2f} rad', throttle_duration_sec=1.0)
+            target = clipped
 
         msg = LowCmd()
         msg.mode_pr, msg.mode_machine = low.mode_pr, low.mode_machine   # the robot rejects a mismatch

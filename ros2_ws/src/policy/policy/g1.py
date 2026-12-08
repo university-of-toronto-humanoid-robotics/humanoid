@@ -44,6 +44,37 @@ DEFAULT_POSE = {
 }
 
 
+# Each joint's range in rad, from description/g1/g1_29dof_mjlab.xml, the model the policies trained on.
+JOINT_RANGES = {
+    r'.*_hip_pitch_joint': (-2.5307, 2.8798),
+    r'left_hip_roll_joint': (-0.5236, 2.9671), r'right_hip_roll_joint': (-2.9671, 0.5236),
+    r'.*_hip_yaw_joint': (-2.7576, 2.7576),
+    r'.*_knee_joint': (-0.087267, 2.8798),
+    r'.*_ankle_pitch_joint': (-0.87267, 0.5236),
+    r'.*_ankle_roll_joint': (-0.2618, 0.2618),
+    r'waist_yaw_joint': (-2.618, 2.618),
+    r'waist_(roll|pitch)_joint': (-0.52, 0.52),
+    r'.*_shoulder_pitch_joint': (-3.0892, 2.6704),
+    r'left_shoulder_roll_joint': (-1.5882, 2.2515), r'right_shoulder_roll_joint': (-2.2515, 1.5882),
+    r'.*_shoulder_yaw_joint': (-2.618, 2.618),
+    r'.*_elbow_joint': (-1.0472, 2.0944),
+    r'.*_wrist_roll_joint': (-1.97222, 1.97222),
+    r'.*_wrist_(pitch|yaw)_joint': (-1.61443, 1.61443),
+}
+
+
+def joint_ranges(names=JOINTS):
+    """Each joint's (lowest, highest) angle in rad, as two arrays."""
+    ranges = []
+    for name in names:
+        hits = [value for pattern, value in JOINT_RANGES.items() if re.fullmatch(pattern, name)]
+        if len(hits) != 1:
+            raise ValueError(f'{name} matches {len(hits)} joint ranges, expected 1')
+        ranges.append(hits[0])
+    low, high = np.array(ranges).T
+    return low, high
+
+
 def motor(name):
     """(armature, effort limit) of a joint's motor."""
     hits = [value for pattern, *value in MOTORS if re.fullmatch(pattern, name)]

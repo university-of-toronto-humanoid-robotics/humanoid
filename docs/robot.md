@@ -61,8 +61,11 @@ container that carries its own Linux and ROS 2 Jazzy, so the computer's own syst
 
 ```
  wait ──start──► stand (eases into the standing pose over 2 s) ──► walk (the policy is in charge)
-   any state ──stop / no /lowstate for 0.1 s / tipped over──► damp (motors soft; stays soft until relaunched)
+   any state ──stop / no /lowstate for 0.1 s / tilt past 29° / waist or arm joint over 15 rad/s──► damp
+                                                       (motors soft; stays soft until relaunched)
 ```
+In `stand` and `walk` it also keeps every joint target within 0.5 rad of that joint's range. The limits are the
+parameters `max_tilt`, `max_upper_speed` and `target_margin` (`policy/safety.py` says how they were chosen).
 In `wait` our controller sends **nothing** to the motors, so everything before "start" is safe. In `walk`, a zero
 speed command means "balance in place"; with no command for 0.5 s it does the same.
 
@@ -384,7 +387,7 @@ ros2 bag info <bag>                            # what a recording holds
 | `/lowcmd` ~1000 Hz before our start | Unitree's controller still on | L2 + R2 again; check it prints nothing. **Don't start** |
 | `start` says `no /lowstate yet` | robot not heard | fix `/lowstate` first |
 | Robot shakes or kicks | gains, joint order, IMU | **e-stop**; redo the joint check (step 5); keep the recording |
-| Robot goes limp by itself | `/lowstate` gap over 0.1 s (cable; busy computer), or it tipped over | the launch output says which |
+| Robot goes limp by itself | `/lowstate` gap over 0.1 s (cable; busy computer), tilt past 29°, or a waist or arm joint over 15 rad/s (flailing) | the launch output says which |
 | Keys do nothing | typed at the shell, not in `keyboard_teleop` | run `ros2 run teleop keyboard_teleop` and click into that terminal |
 | `Package 'teleop' not found` | not a robot shell | open one (3.2 / 3.3) |
 | Laptop container won't start: "could not select device driver" | `gpus: all` without an NVIDIA GPU | remove it (3.2) |
