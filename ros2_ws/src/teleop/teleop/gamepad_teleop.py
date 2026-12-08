@@ -246,7 +246,8 @@ def main() -> None:
                 age = None if state['seen'] is None else now - state['seen']
                 others = max(0, node.count_publishers(CMD_TOPIC) - 1)
                 line = status_line(cmd, state['velocity'], state['tilt'], age, others)
-                sys.stdout.write('\r\033[K' + line + ' | ' + (switch.note() or reset.note() or pad.note(now)))
+                notes = [reset.note() or pad.note(now), switch.note()]
+                sys.stdout.write('\r\033[K' + line + ' | ' + ' | '.join(n for n in notes if n))
                 sys.stdout.flush()
     except KeyboardInterrupt:
         pass

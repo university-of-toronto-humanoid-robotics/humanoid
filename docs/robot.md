@@ -350,7 +350,10 @@ It waits for `/height_scan` before walking. Repeat steps 5-10. On flat floor it 
 (keyboard `2`) switches to the stairs policy from one step to the next, and **SQUARE** (`1`) back; the speed command
 carries on, and the teleop status line shows the answer. `ros2 service call /walk_controller/use_stairs
 std_srvs/srv/Trigger` does the same; `ros2 topic echo /walk_controller/policy` shows which is active.
-- A switch is refused unless the controller is in `walk`, and to the student while `/height_scan` is stale.
+- A switch is refused unless the controller is in `walk`; to the student, also unless `/height_scan` is fresh and
+  you are commanding at least 0.2 m/s forward. The log warns if a control step takes over 20 ms.
+- On the student, don't stop (CIRCLE / space / sticks released) until you're back on the walker (SQUARE): a zero
+  command, or a stale scan (which zeroes it), asks the student to stand still, which it can't do reliably.
 - The student barely trained on standing still and on less than 0.2 m/s forward: **switch while walking forward**
   (0.3-0.5 m/s) and keep it moving. Sim first: `scenario:=course_teleop_stairs`.
 

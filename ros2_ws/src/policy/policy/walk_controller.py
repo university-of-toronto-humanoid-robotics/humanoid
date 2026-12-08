@@ -30,6 +30,8 @@ In stand and walk every position target is kept within target_margin (0.5 rad) o
 Sim testing only: with allow_reset (off by default, and only ever set by bringup for a sim scenario with
 on_fall: respawn), ~/reset puts it back in wait from any state, so the sim can stand a fallen robot up again.
 """
+import time
+
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -46,6 +48,7 @@ N = len(g1.JOINTS)
 LOWSTATE_TIMEOUT = 0.1   # s without /lowstate before giving up
 COMMAND_TIMEOUT = 0.5    # s without /cmd_vel before standing still
 SCAN_TIMEOUT = 1.0       # s without /height_scan before standing still
+STAIRS_MIN_SPEED = 0.2   # m/s forward the operator must be asking for to switch to stairs: the least it trained on
 DAMP_KD = 3.0            # N m s/rad, the damping Unitree's own controller uses when passive
 MOTOR_ON = 1
 
@@ -73,8 +76,8 @@ class WalkController(Node):
             sources['stairs'] = (stairs_kind, stairs_checkpoint)
         self.policies = {name: make_policy(*source) for name, source in sources.items()}
         self.kinds = {name: source[0] for name, source in sources.items()}
-        if len({p.dt for p in self.policies.values()}) != 1:
-            raise ValueError('The walk and stairs policies must run at the same rate')
+        if len({(p.dt, p.GAIT_PERIOD) for p in self.policies.values()}) != 1:
+            raise ValueError('The walk and stairs policies must have the same control period and gait cycle')
         self.active, self.policy = 'walk', self.policies['walk']
         reading = [p for p in self.policies.values() if p.needs_scan]
         self.scan_size = reading[0].extra_obs if reading else None
@@ -137,6 +140,10 @@ class WalkController(Node):
             response.success, response.message = False, f'only while walking (state {self.state})'
         elif self.policies[name].needs_scan and not self.fresh(self.scan_time, SCAN_TIMEOUT):
             response.success, response.message = False, f'{name} reads the terrain and there is no fresh scan'
+        elif name == 'stairs' and not (self.fresh(self.command_time, COMMAND_TIMEOUT)
+                                       and self.command[0] >= STAIRS_MIN_SPEED):
+            response.success = False
+            response.message = f'walk forward at {STAIRS_MIN_SPEED} m/s or more first: it barely trained standing still'
         else:
             handover(self.policy, self.policies[name])
             previous, self.active, self.policy = self.active, name, self.policies[name]
@@ -187,6 +194,14 @@ class WalkController(Node):
     def step(self):
         if self.low is None or (self.state == 'wait' and not self.started):
             return
+        began = time.perf_counter()
+        self.control_step()
+        took = time.perf_counter() - began
+        if took > self.policy.dt:
+            self.get_logger().warn(f'A control step took {1e3 * took:.0f} ms ({self.active}), over its '
+                                   f'{1e3 * self.policy.dt:.0f} ms', throttle_duration_sec=1.0)
+
+    def control_step(self):
         low = self.low
         joint_pos = np.array([m.q for m in low.motor_state[:N]])
         joint_vel = np.array([m.dq for m in low.motor_state[:N]])
@@ -215,8 +230,7 @@ class WalkController(Node):
                     self.set_state('walk')
         if self.state == 'walk':
             command = self.command if self.fresh(self.command_time, COMMAND_TIMEOUT) else np.zeros(3)
-            low, high = np.array(self.policy.COMMAND_RANGE).T
-            command = np.clip(command, low, high)
+            command = np.clip(command, *np.array(self.policy.COMMAND_RANGE).T)   # `low` is the robot's state
             if self.policy.needs_scan and not self.fresh(self.scan_time, SCAN_TIMEOUT):
                 self.get_logger().warn('The terrain scan stopped: standing still on the last one.',
                                        throttle_duration_sec=2.0)

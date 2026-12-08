@@ -194,7 +194,7 @@ def generate_launch_description():
         DeclareLaunchArgument('scenario', default_value='room_walk',
                               description='Sim only: a name from sim/scenarios, or a path to a scenario file'),
         DeclareLaunchArgument('policy_type', default_value='',
-                              description='rsl_rl_g1_flat or rsl_rl_g1_heightmap. Sim: defaults to the scenario\'s'),
+                              description='rsl_rl_g1_flat, rsl_rl_g1_heightmap or student_v4. Sim: defaults to the scenario\'s'),
         DeclareLaunchArgument('checkpoint', default_value='',
                               description='Path to the policy checkpoint. Sim: defaults to the scenario\'s'),
         DeclareLaunchArgument('stairs_policy_type', default_value='',
