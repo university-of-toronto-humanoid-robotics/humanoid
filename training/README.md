@@ -13,6 +13,9 @@ Two Colab notebooks serve different policy families:
   choice of bundled or Drive checkpoints and W&B logging.
 - [colab/train_g1.ipynb](colab/train_g1.ipynb) trains the new `Flat`, `Open`,
   `Competition`, and related tasks. Keep checkpoints within the same task family.
+- [colab/train_blind_recover.ipynb](colab/train_blind_recover.ipynb) fine-tunes the
+  blind flat walker (`models/g1_walk/model_12400.pt`) with robots split across
+  flat, ramps, and obstacles.
 
 ### Fine-tune the existing rough height-map checkpoint on Open terrain
 
@@ -407,6 +410,8 @@ How to tell a stage is done: on `Flat`, *Mean episode length* at 1000 and *track
 
 Open [`colab/train_g1.ipynb`](colab/train_g1.ipynb) in Colab (File → Open notebook → GitHub, or upload it), pick a GPU runtime, and run the cells top to bottom. It installs the same versions as the Docker image, keeps the runs on your Google Drive, continues after a disconnect, and records a video of the result. It runs the code that is pushed to GitHub, so push first. The notebook says how many robots fit on each Colab GPU.
 
+[`colab/train_blind_recover.ipynb`](colab/train_blind_recover.ipynb) is the same kind of notebook for `G1-Blind-Recover`: it continues `models/g1_walk/model_12400.pt` for 2,000 iterations, with the robots split evenly across flat, ramps, and obstacles. The robot count has to be a multiple of 3 (4095, or 2046 on a free T4).
+
 ### What the new tasks do differently from the G1-Comp-* ones
 
 - **No skills ramp.** The old tasks switched on standing (30%), crouching and arm takeover (30%) between iterations 500 and 2,000 whether or not the robots could walk yet. In both long runs they couldn't, and episode length fell from there (`rough2`: 277 steps at iteration 2,000, 118 at 5,000). Now standing is 10% from the start, crouching lives in the `-Crouch` tasks, and the arm takeover happens mostly while standing.
@@ -475,7 +480,7 @@ Thousands of iterations with 4096 robots go on the H100 cluster with Slurm. See 
 |---|---|
 | `training/scripts/` | `play.py`, `train.py`, `eval_policy.py` (crouch and walking numbers), `check_task.py` (builds a task and steps it without a model, to check it works), `check_features.py` (checks the sim-to-real features below are wired right; run after changing them), `view_world.py` (pictures of a world), `record_video.py` (video of a model, no viewer needed) |
 | `training/g1_comp/` | Our tasks. New ones: `tasks.py` (main settings are the constants at its top), `worlds.py` (the 3D worlds), `lanes.py`, `scan.py`, `policy.py`, `camera.py`. Older `G1-Comp-*` ones: `env_cfgs.py`, `terrains.py`. Shared: `sensors.py`, `mdp.py`, `commands.py`, `actions.py`, `map_noise.py`, `symmetry.py` |
-| `training/colab/` | The Google Colab notebook |
+| `training/colab/` | The Google Colab notebooks |
 | `training/models/` | Saved models we share |
 | `training/logs/` | Training runs (not in git) |
 | `training/cluster/` | Slurm scripts |
