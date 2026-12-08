@@ -22,7 +22,8 @@ It moves through these states:
          a scan.
   damp   motors only resist motion, so the robot sinks down. Entered on a fault or a call to ~/stop. It stays here
          until the node is restarted. The faults (see safety.py for how the limits were chosen): /lowstate stopped,
-         the pelvis tilted past max_tilt (0.5 rad, 29°), or a waist or arm joint moved faster than max_upper_speed
+         the pelvis tilted past max_tilt (0.5 rad, 29°; stairs_max_tilt, 0.7 rad = 40°, while on the stairs
+         policy, which leans more than that climbing), or a waist or arm joint moved faster than max_upper_speed
          (15 rad/s).
 
 In stand and walk every position target is kept within target_margin (0.5 rad) of its joint's range (safety.py).
@@ -63,6 +64,7 @@ class WalkController(Node):
         self.stand_time = self.declare_parameter('stand_time', 2.0).value
         allow_reset = self.declare_parameter('allow_reset', False).value   # sim testing only: see the docstring
         self.max_tilt = self.declare_parameter('max_tilt', safety.MAX_TILT).value
+        self.stairs_max_tilt = self.declare_parameter('stairs_max_tilt', safety.STAIRS_MAX_TILT).value
         self.max_upper_speed = self.declare_parameter('max_upper_speed', safety.MAX_UPPER_SPEED).value
         self.target_margin = self.declare_parameter('target_margin', safety.TARGET_MARGIN).value
         stairs_kind = self.declare_parameter('stairs_policy_type', '').value
@@ -215,7 +217,8 @@ class WalkController(Node):
             if not self.fresh(self.low_time, LOWSTATE_TIMEOUT):
                 self.set_state('damp', f'no /lowstate for {LOWSTATE_TIMEOUT} s')
             else:
-                why = safety.fault(quat, joint_vel, self.max_tilt, self.max_upper_speed)
+                max_tilt = self.stairs_max_tilt if self.active == 'stairs' else self.max_tilt
+                why = safety.fault(quat, joint_vel, max_tilt, self.max_upper_speed)
                 if why:
                     self.set_state('damp', why)
 

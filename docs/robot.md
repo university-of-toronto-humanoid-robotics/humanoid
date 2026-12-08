@@ -352,6 +352,8 @@ carries on, and the teleop status line shows the answer. `ros2 service call /wal
 std_srvs/srv/Trigger` does the same; `ros2 topic echo /walk_controller/policy` shows which is active.
 - A switch is refused unless the controller is in `walk`; to the student, also unless `/height_scan` is fresh and
   you are commanding at least 0.2 m/s forward. The log warns if a control step takes over 20 ms.
+- On the student the tilt limit is 40° (`stairs_max_tilt:=0.7`, rad), not 29°: it leans 30-36° climbing. In
+  the sim, switching about 0.5 m before the first riser at 0.4 m/s and climbing at 0.5 m/s worked best.
 - On the student, don't stop (CIRCLE / space / sticks released) until you're back on the walker (SQUARE): a zero
   command, or a stale scan (which zeroes it), asks the student to stand still, which it can't do reliably.
 - The student barely trained on standing still and on less than 0.2 m/s forward: **switch while walking forward**

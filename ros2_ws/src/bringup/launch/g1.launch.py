@@ -55,6 +55,7 @@ def setup(context):
     sim = arg('sim').lower() == 'true'
     policy_type, checkpoint, scan = arg('policy_type'), arg('checkpoint'), arg('scan')
     stairs_type, stairs_checkpoint = arg('stairs_policy_type'), arg('stairs_checkpoint')
+    stairs_max_tilt = float(arg('stairs_max_tilt'))
     allow_reset = False   # walk_controller's ~/reset: only for sim testing, never on the robot
     if sim:
         # The scenario names the policy that suits its terrain; the arguments override it.
@@ -169,6 +170,7 @@ def setup(context):
             output='screen',
             parameters=[time, {'policy_type': policy_type, 'checkpoint': checkpoint,
                                'stairs_policy_type': stairs_type, 'stairs_checkpoint': stairs_checkpoint,
+                               'stairs_max_tilt': stairs_max_tilt,
                                'scan_topic': SCAN_TOPICS[scan], 'allow_reset': allow_reset}],
         ),
         # The operator's status line (ros2_ws/src/teleop): tilt and measured speed, from /lowstate and FAST-LIO.
@@ -203,6 +205,9 @@ def generate_launch_description():
                                           'the scenario\'s stairs_policy'),
         DeclareLaunchArgument('stairs_checkpoint', default_value='',
                               description='Path to the stairs policy\'s checkpoint'),
+        DeclareLaunchArgument('stairs_max_tilt', default_value='0.7',
+                              description='rad of pelvis tilt before going limp while on the stairs policy (the '
+                                          'walking policy keeps 0.5). It leans 30-36 degrees climbing'),
         DeclareLaunchArgument('scan', default_value='',
                               description='Where a height-map policy\'s terrain scan comes from: elevation_map '
                                           '(as on the robot) or, sim only, true_terrain'),
