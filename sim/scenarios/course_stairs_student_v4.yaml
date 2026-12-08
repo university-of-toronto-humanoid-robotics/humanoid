@@ -5,7 +5,7 @@
 # The settings that worked best in the sim (2026-12-07), with the elevation-map scan:
 #   ros2 launch bringup g1.launch.py scenario:=course_stairs_student_v4 scan:=elevation_map hold:=0.5 max_speed:=0.8
 # hold:=0.5 starts the route half a second after the gantry lets go: the student barely trained on standing still
-# (5% of episodes) and fell while waiting the default 3 s. max_speed:=0.8 lets stairs.yaml's approach push go to
+# (5% of episodes) and fell while waiting the default 3 s. max_speed:=0.8 lets stairs_student.yaml's approach push go to
 # 0.65 m/s. Results: 2 of 5 runs up the stairs; with scan:=true_terrain (a perfect map) 4 of 5.
 scene: sim/g1_course_scene.xml
 spawn: {x: 4.6, y: 4.95, yaw: 3.141592653589793}
@@ -15,4 +15,4 @@ policy:
   checkpoint: training/models/RPL/student/dagger/student_v4_2500.pt
 motion:
   type: navigator
-  route: stairs
+  route: stairs_student

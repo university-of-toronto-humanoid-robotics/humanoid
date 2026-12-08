@@ -204,9 +204,9 @@ def stalled_commands(route, xy, seconds=4.0):
 
 
 def test_stairs_approach_pushes_harder_than_the_stairs():
-    """stairs.yaml: on the flat before the first riser (x 3.68) a stalled robot gets speed_kp 1.5 and up to 0.65 m/s;
+    """stairs_student.yaml: on the flat before the first riser (x 3.68) a stalled robot gets speed_kp 1.5 and up to 0.65 m/s;
     on the stairs speed_kp 0.4 and at most 0.55 m/s."""
-    route = load_route(ROUTES / 'stairs.yaml')
+    route = load_route(ROUTES / 'stairs_student.yaml')
     approach, stairs = route.zones
     assert approach.speed_kp == 1.5 and stairs.speed_kp == 0.4
     assert approach.x[0] >= 3.68 + 0.3          # the push ends before the robot reaches the step
@@ -216,7 +216,7 @@ def test_stairs_approach_pushes_harder_than_the_stairs():
 
 
 def test_max_accel_makes_the_command_rise_smoothly():
-    route = load_route(ROUTES / 'stairs.yaml')
+    route = load_route(ROUTES / 'stairs_student.yaml')
     commands = stalled_commands(route, (4.3, 4.95))
     rises = np.diff([0.0] + commands)
     assert max(rises) <= 0.5 * DT + 1e-9        # 0.5 m/s^2
