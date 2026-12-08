@@ -24,6 +24,31 @@ if TYPE_CHECKING:
 _NO_GROUND = 1.0  # m; clearance reported when no ray under a foot hits anything
 
 
+def _torso_tilt(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Angle between the pelvis up-axis and the world up-axis, in radians. [B]"""
+  up = env.scene["robot"].data.projected_gravity_b[:, 2]
+  return torch.acos((-up).clamp(-1.0, 1.0))
+
+
+def upright_recovery(env: ManagerBasedRlEnv, min_tilt: float) -> torch.Tensor:
+  """How much a tilted robot straightened during this step, in radians.
+
+  Zero while the robot was already upright, and on the first step after a
+  reset (the stored tilt would still be the previous episode). The actor has
+  no terrain scan, so this is the signal for standing back up after a beam or
+  a ramp knocks it over.
+  """
+  tilt = _torso_tilt(env)
+  prev = getattr(env, "_upright_tilt", None)
+  if prev is None or prev.shape != tilt.shape:
+    env._upright_tilt = tilt.detach().clone()
+    return torch.zeros_like(tilt)
+  first = env.episode_length_buf <= 1
+  reward = (prev - tilt).clamp(min=0.0) * (prev > min_tilt).float() * (~first).float()
+  env._upright_tilt = tilt.detach().clone()
+  return reward
+
+
 def arm_pose_deviation(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
   """Squared displacement of the selected joints (shoulders and elbows, or the
   hips in Open-Maze-HeightMap-v2) from the robot's default pose."""

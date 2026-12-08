@@ -41,7 +41,7 @@ from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from src.tasks.velocity.config.g1.env_cfgs import unitree_g1_flat_env_cfg, unitree_g1_rough_env_cfg
 from src.tasks.velocity.config.g1.rl_cfg import unitree_g1_ppo_runner_cfg
 
-from . import mdp
+from . import lanes, mdp, worlds
 from .actions import ArmOverrideJointPositionActionCfg
 from .commands import BaseHeightCommandCfg
 from .map_noise import MapNoiseCfg, noisy_height_scan
@@ -474,4 +474,82 @@ def g1_rough_heightmap_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
 def g1_course_heightmap_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   cfg = g1_rough_heightmap_ppo_runner_cfg()
   cfg.experiment_name = "g1_course_heightmap"
+  return cfg
+
+
+# A trip can pitch the torso well past the flat task's 70 degree cutoff and
+# still be stood up from. Past this the robot is on its side.
+BLIND_FALL_ANGLE = math.radians(110.0)
+# Recovery bonus starts once the torso is this far off vertical.
+BLIND_RECOVERY_TILT = math.radians(25.0)
+BLIND_RECOVERY_WEIGHT = 5.0
+
+
+def g1_blind_recover_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Fine-tune the blind flat walker (Unitree-G1-Flat, 98 actor inputs).
+
+  Robots are split in thirds across flat, ramp, and obstacle columns, the same
+  way student DAgger splits environments across experts. Each column has its own
+  curriculum row and its own TensorBoard curves. The actor and critic stay the
+  flat policy's: no height scan. The fall limit is wider than the flat task's,
+  and `upright_recovery` pays for standing back up after a tilt.
+  """
+  cfg = unitree_g1_flat_env_cfg(play=play)
+  world = worlds.ramp_obstacle_world_cfg()
+  # One terrain type per column. The row curriculum is a separate term, training only.
+  world.curriculum = True
+  if play:
+    world.num_rows = 4
+  assert cfg.scene.terrain is not None
+  cfg.scene.terrain.terrain_type = "generator"
+  cfg.scene.terrain.terrain_generator = world
+  cfg.scene.terrain.max_init_terrain_level = 0
+  cfg.sim.nconmax = 256
+  cfg.sim.njmax = 800
+
+  old = cfg.commands["twist"]
+  assert isinstance(old, UniformVelocityCommandCfg)
+  cfg.commands["twist"] = lanes.LaneVelocityCommandCfg(
+    **{f.name: getattr(old, f.name) for f in dataclasses.fields(old)},
+    lane_prob=0.9,
+    heading_jitter=0.25,
+  )
+  twist = cfg.commands["twist"]
+  twist.rel_heading_envs = 0.9
+  twist.ranges = UniformVelocityCommandCfg.Ranges(
+    heading=(-math.pi, math.pi), lin_vel_x=(-0.2, 0.8), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-1.0, 1.0)
+  )
+  cfg.curriculum.pop("command_vel", None)
+  cfg.terminations["fell_over"].params["limit_angle"] = BLIND_FALL_ANGLE
+  cfg.rewards["upright_recovery"] = RewardTermCfg(
+    func=mdp.upright_recovery, weight=BLIND_RECOVERY_WEIGHT, params={"min_tilt": BLIND_RECOVERY_TILT}
+  )
+
+  spawn = EventTermCfg(
+    func=envs_mdp.reset_root_state_from_flat_patches,
+    mode="reset",
+    params={"patch_name": "spawn", "pose_range": {"yaw": (-math.pi, math.pi)}, "velocity_range": {}},
+  )
+  events = dict(cfg.events)
+  first = {k: events.pop(k) for k in ("randomize_terrain",) if k in events}
+  events.pop("reset_base", None)
+  cfg.events = {**first, "reset_base": spawn, **events, "mark_start": EventTermCfg(
+    func=lanes.mark_start, mode="reset"
+  )}
+  if not play:
+    cfg.curriculum["terrain_levels"] = CurriculumTermCfg(
+      func=lanes.split_terrain_levels, params={"command_name": "twist"}
+    )
+    cfg.events["require_split"] = EventTermCfg(
+      func=lanes.require_blind_split, mode="startup"
+    )
+  return cfg
+
+
+def g1_blind_recover_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  """Unitree's PPO, with a lower step size so the flat gait survives the fine-tune."""
+  cfg = unitree_g1_ppo_runner_cfg()
+  cfg.experiment_name = "g1_blind_recover"
+  cfg.algorithm.learning_rate = 3.0e-4
+  cfg.max_iterations = 2000
   return cfg

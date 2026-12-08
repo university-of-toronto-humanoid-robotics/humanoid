@@ -312,29 +312,32 @@ class LaneTerrainCfg(SubTerrainCfg):
     tile.geoms.append(
       TerrainGeometry(geom=make_plane(tile.body, self.size, 0.0, center_zero=False)[0], color=_color("floor"))
     )
-    names = list(self.features)
-    weights = np.array([self.features[k] for k in names], dtype=np.float64)
-    weights /= weights.sum()
-
     # Parts along the lane with flat gaps between them, until the tile is full.
     # `flats` and `landings` are (x from, x to, floor height): places to spawn.
-    x = rng.uniform(0.8, 1.2)
-    gap_start = 0.0
+    # No features: the whole tile is a flat corridor (the blind flat group).
     flats: list[tuple[float, float, float]] = []
     landings: list[tuple[float, float, float]] = []
     tallest = 0.0
-    while True:
-      part = _PLANNERS[names[int(rng.choice(len(names), p=weights))]](tile, rng, d)
-      if x + part.length + 0.8 > length:  # no room left before the end of the tile
-        break
-      flats.append((gap_start, x, 0.0))
-      part.build(x)
-      if part.landing is not None:
-        landings.append((x + part.landing[0] + 0.35, x + part.landing[1] - 0.35, part.top))
-      tallest = max(tallest, part.top)
-      gap_start = x + part.length
-      x = gap_start + rng.uniform(0.8, 1.4)
-    flats.append((gap_start, length, 0.0))
+    names = list(self.features)
+    if not names:
+      flats.append((0.0, length, 0.0))
+    else:
+      weights = np.array([self.features[k] for k in names], dtype=np.float64)
+      weights /= weights.sum()
+      x = rng.uniform(0.8, 1.2)
+      gap_start = 0.0
+      while True:
+        part = _PLANNERS[names[int(rng.choice(len(names), p=weights))]](tile, rng, d)
+        if x + part.length + 0.8 > length:  # no room left before the end of the tile
+          break
+        flats.append((gap_start, x, 0.0))
+        part.build(x)
+        if part.landing is not None:
+          landings.append((x + part.landing[0] + 0.35, x + part.landing[1] - 0.35, part.top))
+        tallest = max(tallest, part.top)
+        gap_start = x + part.length
+        x = gap_start + rng.uniform(0.8, 1.4)
+      flats.append((gap_start, length, 0.0))
 
     # Walls: solid from the lane's edge to the tile's edge, so tiles of different
     # widths meet without gaps. Taller next to stairs (the course has side panels).
@@ -365,6 +368,30 @@ def _lanes(sub_terrains: dict[str, SubTerrainCfg], num_cols: int) -> TerrainGene
 def ramp_world_cfg() -> TerrainGeneratorCfg:
   """Lanes full of the course's ramp tiles, up to 17 degrees (course: 15)."""
   return _lanes({"ramps": LaneTerrainCfg(features={"ramps": 1.0}, lane_width_range=(2 * RAMP_TILE, LANE_WIDTH))}, 7)
+
+
+# Column order for the blind fine-tune. One column each, so a robot count
+# divisible by three gives each terrain the same number of robots.
+BLIND_SPLIT = ("flat", "ramps", "obstacles")
+
+
+def ramp_obstacle_world_cfg() -> TerrainGeneratorCfg:
+  """Three lanes side by side: flat, course ramps, and step-over beams.
+
+  With the curriculum generator, column 0 is flat at every row, column 1 is
+  ramps, and column 2 is beams. Row 0 is about a 4 degree ramp or a 3 cm beam.
+  The top row is a little past the course (17 degrees, 11.5 cm).
+  """
+  wide = (1.2, LANE_WIDTH)
+  terrains = {
+    "flat": LaneTerrainCfg(features={}, lane_width_range=(LANE_WIDTH, LANE_WIDTH)),
+    "ramps": LaneTerrainCfg(
+      features={"ramps": 1.0}, lane_width_range=(2 * RAMP_TILE, LANE_WIDTH)
+    ),
+    "obstacles": LaneTerrainCfg(features={"beams": 1.0}, lane_width_range=wide),
+  }
+  assert tuple(terrains) == BLIND_SPLIT
+  return _lanes(terrains, len(BLIND_SPLIT))
 
 
 def stairs_world_cfg() -> TerrainGeneratorCfg:

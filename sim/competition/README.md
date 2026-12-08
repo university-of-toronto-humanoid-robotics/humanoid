@@ -45,7 +45,7 @@ python tools/cad/check_course.py
 - **What's simplified:**
   - The grid is 2.5D: anything starting more than 1.8 m above the deck (the door header) is dropped, so the doorway stays open.
   - Walls are cut at 1.8 m.
-- **Movable things are baked in as they appear in the CAD:** the open door leaf, the milk crates, and the counter items.
+- **Movable things are baked in as they appear in the CAD:** the milk crates and the counter items. The door leaf is the exception: `build_course.py` turns it about the south jamb to 15° past perpendicular, toward the side wall, and drops the latch hardware that wrapped the free end.
 
 ## Measured dimensions
 

@@ -11,6 +11,8 @@ Importing this package registers:
                   noisy student elevation map as the actor's scan, softer hip pose and wall contact
   G1-Mixed-Noisy-HeightMap-v3  the same, on Open's lanes and the maze in one world
   G1-Course-HeightMap  competition course for that checkpoint
+  G1-Blind-Recover  Unitree-G1-Flat layout, robots split across flat, ramps, and obstacles,
+                  with a wider fall limit and a reward for standing back up. Fine-tune models/g1_walk.
   G1-Comp-Flat    stage 1: walking only, on flat ground (fine-tune it on G1-Comp-Rough)
   G1-Comp-Rough   height-aware walking on rough terrain with competition-height stairs
   G1-Comp-Course  the same policy setup on the competition course (sim/competition/)
@@ -28,6 +30,8 @@ from mjlab.tasks.registry import register_mjlab_task
 from src.tasks.velocity.rl import VelocityOnPolicyRunner
 
 from .env_cfgs import (
+  g1_blind_recover_env_cfg,
+  g1_blind_recover_ppo_runner_cfg,
   g1_course_heightmap_env_cfg,
   g1_course_heightmap_ppo_runner_cfg,
   g1_comp_course_env_cfg,
@@ -107,6 +111,14 @@ for _task_id, _make in {
     rl_cfg=noisy_heightmap_v3_ppo_runner_cfg(_task_id.lower().replace("-", "_")),
     runner_cls=VelocityOnPolicyRunner,
   )
+
+register_mjlab_task(
+  task_id="G1-Blind-Recover",
+  env_cfg=g1_blind_recover_env_cfg(),
+  play_env_cfg=g1_blind_recover_env_cfg(play=True),
+  rl_cfg=g1_blind_recover_ppo_runner_cfg(),
+  runner_cls=VelocityOnPolicyRunner,
+)
 
 register_mjlab_task(
   task_id="G1-Course-HeightMap",

@@ -405,6 +405,59 @@ def set_initial_terrain_level(env: ManagerBasedRlEnv, env_ids: torch.Tensor | No
   terrain.env_origins[:] = terrain.terrain_origins[level, terrain.terrain_types]
 
 
+def split_terrain_levels(
+  env: ManagerBasedRlEnv, env_ids: torch.Tensor, command_name: str, promote_distance: float = 3.5
+) -> dict[str, torch.Tensor]:
+  """Same row rule as `lane_terrain_levels`, logged separately per column.
+
+  Columns are `worlds.BLIND_SPLIT` (flat, ramps, obstacles). A robot stays on
+  its column; only the row changes. TensorBoard keys under
+  `Curriculum/terrain_levels/` are the mean row, `episode_steps/<name>`, and
+  `return/<name>` (episode reward per second, same scale as Episode_Reward).
+  A group that did not finish an episode this step keeps its last value.
+  """
+  lane_terrain_levels(env, env_ids, command_name, promote_distance)
+  terrain = env.scene.terrain
+  assert terrain is not None and terrain.terrain_levels is not None and terrain.terrain_types is not None
+  levels = terrain.terrain_levels.float()
+  types = terrain.terrain_types
+  ids = torch.arange(env.num_envs, device=levels.device) if isinstance(env_ids, slice) else env_ids
+  length = env.episode_length_buf.float()
+  sums = getattr(env.reward_manager, "_episode_sums", None)
+  total = (
+    torch.stack(list(sums.values())).sum(0) if sums else levels.new_zeros(env.num_envs)
+  )
+  held = getattr(env, "_split_episode_log", None)
+  if held is None:
+    held = {
+      kind: {name: levels.new_zeros(()) for name in worlds.BLIND_SPLIT}
+      for kind in ("steps", "ret")
+    }
+    env._split_episode_log = held
+  out: dict[str, torch.Tensor] = {}
+  for index, name in enumerate(worlds.BLIND_SPLIT):
+    on_column = types == index
+    out[name] = levels[on_column].mean() if bool(on_column.any()) else levels.new_zeros(())
+    finished = on_column[ids]
+    if bool(finished.any()):
+      held["steps"][name] = length[ids][finished].mean()
+      held["ret"][name] = total[ids][finished].mean() / env.max_episode_length_s
+    out[f"episode_steps/{name}"] = held["steps"][name]
+    out[f"return/{name}"] = held["ret"][name]
+  return out
+
+
+def require_blind_split(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None = None) -> None:
+  """Startup check: the three terrains must get the same number of robots."""
+  del env_ids
+  groups = len(worlds.BLIND_SPLIT)
+  if env.num_envs % groups != 0:
+    raise RuntimeError(
+      f"G1-Blind-Recover keeps a third of the robots on each of {', '.join(worlds.BLIND_SPLIT)}. "
+      f"--env.scene.num-envs must be a multiple of {groups}, got {env.num_envs}."
+    )
+
+
 def lane_terrain_levels(
   env: ManagerBasedRlEnv, env_ids: torch.Tensor, command_name: str, promote_distance: float = 3.5
 ) -> torch.Tensor:
