@@ -1,6 +1,9 @@
 # Proposal: switching policies in walk_controller (walk ↔ recovery)
 
 Status: **proposal**, for Rodean (`walk_controller`'s owner) and whoever trains the recovery policy.
+Since 2026-12-08 `walk_controller` switches between two policies on operator request, for the stairs: `walk` and
+`stairs` (parameters `stairs_policy_type`, `stairs_checkpoint`), `~/use_walk`, `~/use_stairs` and `~/policy` as below,
+with no blend and no automatic switching. A recovery policy would be a third name on the same mechanism.
 Author: Sujith. The operator console (`ros2_ws/src/teleop`) is built to use the interface below once it exists.
 
 ## Why

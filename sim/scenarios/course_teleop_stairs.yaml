@@ -1,0 +1,19 @@
+# The competition plan, from the flat section before the stairs: drive with teleop on the blind walker, and while
+# walking switch to the stairs student (gamepad TRIANGLE, keyboard 2) to climb to the landing. SQUARE / 1: back.
+# The spawn is 1.8 m before the first riser (x = 3.68), on the stairs' centre line (y = 4.95), facing them.
+#   ros2 launch bringup g1.launch.py scenario:=course_teleop_stairs
+#   ros2 run teleop gamepad_teleop        (or keyboard_teleop)
+# Try Kartik's blind walker with checkpoint:=/path/to/it. The student barely trained on standing still (it fell
+# waiting 3 s in Kevin's sim runs): switch while walking forward, and keep 0.3-0.5 m/s up the stairs.
+scene: sim/g1_course_scene.xml
+spawn: {x: 5.5, y: 4.95, yaw: 3.141592653589793}
+duration: 3600.0
+policy:
+  type: rsl_rl_g1_flat
+  checkpoint: training/models/g1_walk/model_12400.pt
+stairs_policy:
+  type: student_v4
+  checkpoint: training/models/RPL/student/dagger/student_v4_2500.pt
+motion:
+  type: operator                       # the sim publishes no /cmd_vel: see bridge/motion.py
+on_fall: respawn                       # testing only: SHARE / r stands a fallen robot up where it is

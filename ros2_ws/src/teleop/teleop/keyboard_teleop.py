@@ -11,12 +11,14 @@ Keys (each press nudges the speed one step; terminals can't tell when a key is
 released, so holding keys isn't used):
   w / s   forward / back        a / d   left / right        q / e   turn left / right
   space   stop                  Ctrl+C  stop and quit
+  2 / 1   switch to the stairs / walking policy, while walking (bringup's stairs_policy_type)
 
 Publishes:
   /cmd_vel/teleop      geometry_msgs/Twist   20 Hz, clamped to what the policy was trained on. bringup's
                        cmd_vel_mux passes it on to /cmd_vel: a non-zero command takes over from the navigator
   /g1/autonomy_mode    std_msgs/String       "teleop" (the declared autonomy level), latched
 Calls /navigator/stop on the stop key, so stop also halts a route the navigator is walking.
+Calls /walk_controller/use_stairs and /walk_controller/use_walk on 2 and 1; the speed command carries on.
 Reads (from the robot, or the sim's ROS bridge):
   /g1/velocity         geometry_msgs/TwistStamped   measured velocity, body frame
   /g1/tilt             std_msgs/Float32             degrees from upright
@@ -40,6 +42,7 @@ STEPS = {'x': 0.1, 'y': 0.1, 'yaw': 0.1}
 KEYS = {'w': ('x', +1), 's': ('x', -1), 'a': ('y', +1), 'd': ('y', -1), 'q': ('yaw', +1), 'e': ('yaw', -1)}
 STOP_KEYS = (' ', 'x')
 RESET_KEY = 'r'
+POLICY_KEYS = {'1': 'walk', '2': 'stairs'}   # walk_controller's ~/use_<name>
 PUBLISH_HZ = 20.0
 CMD_TOPIC = '/cmd_vel/teleop'   # cmd_vel_mux (ros2_ws/src/navigation) passes it on to /cmd_vel
 LINK_TIMEOUT = 1.0  # s without robot status before the link counts as lost
@@ -47,6 +50,7 @@ FALLEN_TILT = 45.0  # degrees
 HELP = """\
   w / s   forward / back        a / d   left / right        q / e   turn left / right
   space   stop                  r       stop, and stand a fallen robot up (sim testing only)
+  2 / 1   switch to the stairs / walking policy (while walking; the speed carries on)
   Ctrl+C  stop and quit
 """
 
@@ -125,6 +129,40 @@ class ResetRequest:
         return self.text if self.text and time.monotonic() - self.when < self.SHOW_FOR else ''
 
 
+class PolicySwitch:
+    """Asks walk_controller to switch policy (/walk_controller/use_<name>) and shows its answer."""
+
+    SHOW_FOR = 6.0  # s the answer stays on the status line
+
+    def __init__(self, node):
+        from std_srvs.srv import Trigger
+        self.trigger = Trigger
+        self.clients = {name: node.create_client(Trigger, f'/walk_controller/use_{name}')
+                        for name in POLICY_KEYS.values()}
+        self.text, self.when = '', 0.0
+
+    def request(self, name: str) -> None:
+        client = self.clients[name]
+        if not client.service_is_ready():
+            self._show(f'POLICY {name}: unavailable (launched without it?)')
+            return
+        self._show(f'POLICY {name}: requested')
+        client.call_async(self.trigger.Request()).add_done_callback(lambda future: self._done(name, future))
+
+    def _done(self, name: str, future) -> None:
+        result = future.result()
+        if result is None:
+            self._show(f'POLICY {name}: no answer from walk_controller')
+        else:
+            self._show(f'POLICY {name}: ' + ('' if result.success else 'refused, ') + result.message)
+
+    def _show(self, text: str) -> None:
+        self.text, self.when = text, time.monotonic()
+
+    def note(self) -> str:
+        return self.text if self.text and time.monotonic() - self.when < self.SHOW_FOR else ''
+
+
 class NavigatorStop:
     """Stops the navigator (/navigator/stop) when the operator presses stop, if it is running."""
 
@@ -195,6 +233,7 @@ def main() -> None:
     node.create_subscription(Float32, '/g1/tilt', on_tilt, 10)
     reset = ResetRequest(node)
     nav_stop = NavigatorStop(node)
+    switch = PolicySwitch(node)
 
     cmd = Command()
 
@@ -228,6 +267,8 @@ def main() -> None:
                 if key is not None and key.lower() == RESET_KEY:
                     cmd.press(' ')  # stop first: the robot comes back standing still
                     reset.request()
+                elif key in POLICY_KEYS:
+                    switch.request(POLICY_KEYS[key])  # the speed command carries on
                 elif key is not None:
                     cmd.press(key)
                     if key in STOP_KEYS:
@@ -239,8 +280,9 @@ def main() -> None:
                     age = None if seen is None else time.monotonic() - seen
                     others = max(0, node.count_publishers(CMD_TOPIC) - 1)
                     line = status_line(cmd, state['velocity'], state['tilt'], age, others)
-                    if reset.note():
-                        line += ' | ' + reset.note()
+                    for note in (switch.note(), reset.note()):
+                        if note:
+                            line += ' | ' + note
                     sys.stdout.write('\r\033[K' + line)
                     sys.stdout.flush()
     except KeyboardInterrupt:

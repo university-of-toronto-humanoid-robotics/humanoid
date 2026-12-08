@@ -249,3 +249,18 @@ def make_policy(kind, path):
     if kind not in POLICY_TYPES:
         raise ValueError(f'Unknown policy type "{kind}"; known: {", ".join(POLICY_TYPES)}')
     return POLICY_TYPES[kind].load(path)
+
+
+def handover(old, new):
+    """Let `new` take over from `old` while the robot walks, from one policy step to the next.
+
+    `new` forgets its own memory (as at the start of a training episode: a student's joint and scan history fill
+    with the first frame it sees) but keeps two things from `old`, so the walk carries on:
+      - the gait clock (steps): every policy here steps on the same 0.6 s cycle, so the legs stay in rhythm;
+      - the last action: what the motors are actually doing, closer to the truth than zeros.
+    """
+    if new.dt != old.dt or new.GAIT_PERIOD != old.GAIT_PERIOD:
+        raise ValueError('Policies with different control periods or gait cycles cannot hand over mid-walk')
+    new.reset()
+    new.last_action = np.array(old.last_action, dtype=float, copy=True)
+    new.steps = old.steps

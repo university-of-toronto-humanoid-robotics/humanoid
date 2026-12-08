@@ -5,7 +5,7 @@ import pytest
 
 from height_scan.scan import N_ACROSS, N_ALONG, N_POINTS
 from policy import g1, lowcmd
-from policy.walk_policy import RslRlG1Flat, RslRlG1HeightMap, TemporalStudent, gravity_in_body
+from policy.walk_policy import RslRlG1Flat, RslRlG1HeightMap, TemporalStudent, gravity_in_body, handover
 
 N = 29
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
@@ -204,3 +204,33 @@ def test_student_network_of_the_wrong_size_is_refused():
     with pytest.raises(ValueError, match='3679'):
         TemporalStudent(lambda x: np.zeros(12))
 
+
+
+def test_handover_keeps_the_gait_clock_and_the_last_action():
+    rng = np.random.default_rng(9)
+    walk = RslRlG1Flat(*actor(98, rng))
+    pose = g1.default_pose() + rng.normal(scale=0.05, size=N)
+    args = (np.zeros(3), UPRIGHT, pose, np.zeros(N), np.array([0.4, 0.0, 0.0]))
+    # 37 steps into a walk. Set, not stepped: a random network fed its own actions grows without bound.
+    walk.steps, walk.last_action = 37, rng.normal(size=N)
+    net = FakeNet(rng)
+    stairs = TemporalStudent(net)
+    stairs(*args, np.ones(N_POINTS))          # an earlier run, which the handover must forget
+    handover(walk, stairs)
+    assert stairs.steps == walk.steps == 37
+    assert stairs.last_action == pytest.approx(walk.last_action) and stairs.last_action is not walk.last_action
+    stairs(*args, np.zeros(N_POINTS))
+    obs = net.inputs[-1]
+    assert obs[9:11] == pytest.approx(walk.observation(*args)[9:11], abs=1e-6)   # same point in the gait cycle
+    assert obs[185:214] == pytest.approx(walk.last_action, abs=1e-6)            # the walker's last action
+    history = obs[11:156].reshape(5, N)
+    assert history == pytest.approx(np.tile(pose - g1.default_pose(), (5, 1)), abs=1e-6)  # filled with now
+    assert np.all(student_scans(obs) == 0.0)                                   # no scan from the earlier run
+
+
+def test_handover_needs_the_same_control_period():
+    rng = np.random.default_rng(10)
+    old, new = RslRlG1Flat(*actor(98, rng)), RslRlG1Flat(*actor(98, rng))
+    new.dt = 0.01
+    with pytest.raises(ValueError, match='control periods'):
+        handover(old, new)
