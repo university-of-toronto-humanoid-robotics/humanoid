@@ -45,6 +45,17 @@ if "--terrain-level" in sys.argv:
   print(f"[INFO] Level {level} lane seed: {os.environ['G1_PLAY_TERRAIN_SEED']}")
   del sys.argv[index:index + 2]
 
+if "--course" in sys.argv:
+  sys.argv.remove("--course")
+  os.environ["G1_PLAY_COURSE"] = "1"
+
+if "--column" in sys.argv:
+  index = sys.argv.index("--column")
+  if index + 1 >= len(sys.argv) or sys.argv[index + 1] not in {"flat", "ramps", "obstacles"}:
+    raise SystemExit("--column needs flat, ramps, or obstacles")
+  os.environ["G1_PLAY_COLUMN"] = sys.argv[index + 1]
+  del sys.argv[index:index + 2]
+
 for flag in ("--fpv", "--ros"):
   if flag in sys.argv:
     sys.argv.remove(flag)
@@ -193,6 +204,121 @@ if "G1_PLAY_TERRAIN_LEVEL" in os.environ:
       return True
 
   _mjlab_viewer.ViserPlayViewer = _RegeneratingViser
+
+if os.environ.get("G1_PLAY_COURSE") == "1":
+  # The viewer recomputes observations before the policy acts. Write the route
+  # command first, or the lane sampler overwrites it and the robot wanders.
+  import mjlab.viewer as _mjlab_viewer
+  import mjlab.viewer.base as _viewer_base
+  from evaluation.route import COURSE_START_XY, CourseMap, RouteFollower, build_waypoint_paths, load_route
+
+  _route = load_route()
+  _course = CourseMap.load()
+  _outbound, _returning = build_waypoint_paths(_route, _course)
+  _follower = RouteFollower(_route, _outbound, _returning, simplified=True)
+  _origin = None
+  _last_command = None
+  _WAYPOINT_COLORS = {
+    "start": (40, 200, 90),
+    "via": (80, 190, 255),
+    "goal": (255, 210, 40),
+    "end": (255, 120, 40),
+  }
+
+  def _drive_route(env) -> None:
+    global _origin, _last_command
+    base = env.unwrapped
+    if int(base.episode_length_buf[0].item()) == 0:
+      _follower.reset()
+    robot = base.scene["robot"]
+    if _origin is None:
+      _origin = base.scene.env_origins[0, :2].detach().cpu().numpy().copy()
+    cad_xy = robot.data.root_link_pos_w[0, :2].detach().cpu().numpy() - _origin + COURSE_START_XY
+    command = _follower.update(
+      cad_xy,
+      float(robot.data.heading_w[0].item()),
+      float(robot.data.root_link_lin_vel_b[0, 0].item()),
+      base.step_dt,
+    )
+    _last_command = command
+    twist = base.command_manager.get_term("twist")
+    twist.time_left.fill_(1e9)
+    twist.is_heading_env.fill_(False)
+    twist.is_standing_env.fill_(False)
+    twist.vel_command_b[0, 0] = command.vx
+    twist.vel_command_b[0, 1] = command.vy
+    twist.vel_command_b[0, 2] = command.yaw_rate
+
+  def _cad_to_world(xy: np.ndarray, origin: np.ndarray, height: float) -> np.ndarray:
+    z = np.asarray(_course.heights_at(xy), dtype=float) + height
+    return np.column_stack((np.asarray(xy, dtype=float) - COURSE_START_XY + origin, z))
+
+  class _CourseRouteViewer(_mjlab_viewer.ViserPlayViewer):
+    def setup(self) -> None:
+      super().setup()
+      origin = self.env.unwrapped.scene.env_origins[0, :2].detach().cpu().numpy()
+      coords = np.array([[p["x"], p["y"]] for p in _route["waypoints"]], dtype=float)
+      world = _cad_to_world(coords, origin, 0.08)
+      self._server.scene.add_line_segments(
+        "/fixed_bodies/mobility_route/path",
+        np.stack((world[:-1], world[1:]), axis=1),
+        colors=(0, 200, 255), thickness=0.02,
+      )
+      self._waypoint_markers = {}
+      self._waypoint_colors = {}
+      for point, position in zip(_route["waypoints"], world):
+        color = _WAYPOINT_COLORS[point["kind"]]
+        marker = self._server.scene.add_icosphere(
+          f"/fixed_bodies/mobility_route/wp_{point['id']}",
+          radius=0.07, color=color,
+          position=(float(position[0]), float(position[1]), float(position[2])),
+        )
+        self._server.scene.add_label(
+          f"/fixed_bodies/mobility_route/label_{point['id']}", point["id"],
+          position=(float(position[0]), float(position[1]), float(position[2]) + 0.22),
+        )
+        self._waypoint_markers[point["id"]] = marker
+        self._waypoint_colors[point["id"]] = color
+      with self._server.gui.add_folder("Mobility route"):
+        self._route_info = self._server.gui.add_html("Starting the route...")
+      self._refresh_route_info()
+
+    def _refresh_route_info(self) -> None:
+      active = _follower.active_waypoint()
+      active_id = None if active is None else active["id"]
+      for point_id, marker in self._waypoint_markers.items():
+        marker.color = (255, 255, 255) if point_id == active_id else self._waypoint_colors[point_id]
+      if _last_command is None:
+        self._route_info.content = "Starting the route..."
+        return
+      if active is None:
+        leg = "Route complete"
+      else:
+        leg = f"{active['id']} — {active['name']}"
+      mode = "turn in place" if abs(_last_command.yaw_rate) > 1e-6 else "walk straight"
+      if _last_command.phase == "complete":
+        mode = "stopped"
+      self._route_info.content = (
+        f"<b>Phase:</b> {_last_command.phase}<br>"
+        f"<b>Current waypoint:</b> {leg}<br>"
+        f"<b>Command:</b> {mode}<br>"
+        f"<b>Forward / yaw:</b> {_last_command.vx:.2f} m/s, {_last_command.yaw_rate:.2f} rad/s"
+      )
+
+    def sync_env_to_viewer(self) -> None:
+      super().sync_env_to_viewer()
+      self._refresh_route_info()
+
+  _mjlab_viewer.ViserPlayViewer = _CourseRouteViewer
+
+  _orig_execute_step = _viewer_base.BaseViewer._execute_step
+
+  def _execute_step(self):
+    _drive_route(self.env)
+    return _orig_execute_step(self)
+
+  _viewer_base.BaseViewer._execute_step = _execute_step
+  print("[INFO] Following the simplified competition route (walk straight, or turn in place).")
 
 if os.environ.get("G1_ROS") == "1":
   from g1_comp.camera import attach_ros_bridge

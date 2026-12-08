@@ -13,6 +13,9 @@ GRID = next(p / 'sim' / 'competition' / 'course_heightmap.npz' for p in Path(__f
 COURSE = ROUTES / 'full_course.yaml'
 START = (11.0, 4.21)
 DT = 0.05
+_leg = load_route(COURSE)
+_a, _b = _leg.waypoints[0].xy, _leg.waypoints[1].xy
+AHEAD = float(np.arctan2(_b[1] - _a[1], _b[0] - _a[0]))  # facing the first leg, S to P3
 
 
 def walk(route, start, yaw, seconds=400.0, lag=0.3, noise=0.0, seed=0, gain=(1.0, 1.0, 1.0), yaw_bias=0.0,
@@ -60,7 +63,7 @@ def test_the_course_path_passes_exactly_through_every_goal():
     for w in route.waypoints:
         if w.kind != 'via':
             assert np.allclose(path.point_at(path.at[w.id]), w.xy)
-    assert path.length == pytest.approx(16.656, abs=0.01)   # the same as Kartik's mjlab path
+    assert path.length == pytest.approx(12.645, abs=0.01)   # the same as Kartik's mjlab path
 
 
 def test_walks_the_whole_course_and_back_passing_every_goal_in_order():
@@ -77,15 +80,15 @@ def test_walks_the_whole_course_and_back_passing_every_goal_in_order():
 
 def test_turns_on_the_spot_when_facing_away():
     follower = Follower(load_route(COURSE), START)
-    vx, vy, wz = follower.update(0.0, START, 2.0 - FACING - 0.1)
+    vx, vy, wz = follower.update(0.0, START, AHEAD - FACING - 0.1)
     assert (vx, vy) == (0.0, 0.0) and abs(wz) == MAX_TURN
-    vx, _, _ = follower.update(0.05, START, 2.0)   # facing P1, the first leg
+    vx, _, _ = follower.update(0.05, START, AHEAD)   # facing P3, the first leg
     assert vx > 0
 
 
 def test_stalled_robot_is_asked_for_more_up_to_the_cap():
     follower = Follower(load_route(COURSE), START)
-    commands = [follower.update(k * DT, START, 2.0, 0.0, 0.0)[0] for k in range(int(6 / DT))]   # facing P1
+    commands = [follower.update(k * DT, START, AHEAD, 0.0, 0.0)[0] for k in range(int(6 / DT))]
     assert commands[0] == pytest.approx(follower.target_vx)
     assert commands[int(1 / DT)] < 0.6                 # the P part first
     assert commands[int(4 / DT)] == pytest.approx(MAX_SPEED)   # the I part takes it to the cap within seconds
@@ -95,30 +98,33 @@ def test_stalled_robot_is_asked_for_more_up_to_the_cap():
 def test_the_extra_push_drains_away_once_the_robot_moves():
     follower = Follower(load_route(COURSE), START)
     for k in range(int(10 / DT)):                                      # a long stall: the sum is at the cap
-        follower.update(k * DT, START, 2.0, 0.0, 0.0)
+        follower.update(k * DT, START, AHEAD, 0.0, 0.0)
     t = 10.0
     for k in range(int(2 / DT)):                                       # it breaks free, at the target speed
-        vx = follower.update(t + k * DT, START, 2.0, follower.target_vx, 0.0)[0]
+        vx = follower.update(t + k * DT, START, AHEAD, follower.target_vx, 0.0)[0]
     assert vx < follower.target_vx + 0.05
 
 
 def test_door_zone_caps_the_push():
     follower = Follower(load_route(COURSE), START)
-    commands = [follower.update(k * DT, (10.45, 4.65), np.pi, 0.0, 0.0)[0] for k in range(60)]
+    # On the straight leg from S to P3, inside the door's x band.
+    on_leg = (10.45, 4.21 + (11.0 - 10.45) / (11.0 - 9.75) * (4.25 - 4.21))
+    commands = [follower.update(k * DT, on_leg, AHEAD, 0.0, 0.0)[0] for k in range(60)]
+    assert commands[0] > 0
     assert max(commands) <= 0.30
 
 
 def test_robot_faster_than_asked_is_asked_for_less():
     follower = Follower(load_route(COURSE), START)
     for k in range(20):
-        vx = follower.update(k * DT, START, 2.0, 1.0, 0.0)[0]   # 2.0 rad: facing P1
+        vx = follower.update(k * DT, START, AHEAD, 1.0, 0.0)[0]
     assert vx < follower.target_vx
 
 
 def test_turn_feedback_makes_up_for_a_robot_that_turns_too_little():
     follower = Follower(load_route(COURSE), START)
     for k in range(20):
-        wz = follower.update(k * DT, START, 1.85, 0.3, 0.0)[2]   # 0.15 rad right of P1: room below the cap
+        wz = follower.update(k * DT, START, AHEAD - 0.15, 0.3, 0.0)[2]   # 0.15 rad off the leg: room below the cap
     assert abs(wz) > abs(follower.target_wz)
 
 
@@ -150,7 +156,7 @@ def test_a_route_without_a_start_starts_where_the_robot_is():
 
 
 def test_progress_does_not_jump_to_a_later_part_of_the_path_close_by():
-    # On the way out the path passes A2 (8.85, 3.45) and later B1 (6.45, 3.45); both legs run along y = 3.45 for a
+    # On the way out the path passes A2 (8.85, 3.45) and later B1 (6.80, 3.45); both legs run along y = 3.45 for a
     # while. A robot near A2 must not be taken for one near B1.
     follower = Follower(load_route(COURSE), START)
     follower.update(0.0, START, np.pi)
@@ -163,24 +169,24 @@ def test_a_pause_in_updates_does_not_wind_the_push_up():
     # The reviewer's case: the pose is lost for 3 s (no updates) while the robot stands, then comes back.
     follower = Follower(load_route(COURSE), START)
     for k in range(20):
-        follower.update(k * DT, START, 2.0, follower.target_vx, 0.0)   # walking as asked
-    vx = follower.update(20 * DT + 3.0, START, 2.0, 0.0, 0.0)[0]        # 3 s later, standing
+        follower.update(k * DT, START, AHEAD, follower.target_vx, 0.0)   # walking as asked
+    vx = follower.update(20 * DT + 3.0, START, AHEAD, 0.0, 0.0)[0]        # 3 s later, standing
     assert vx < 0.5
 
 
 def test_after_a_lost_pose_the_loop_starts_over_from_the_target():
     follower = Follower(load_route(COURSE), START)
     for k in range(int(5 / DT)):
-        follower.update(k * DT, START, 2.0, 0.0, 0.0)                   # stalled: pushed to the cap
+        follower.update(k * DT, START, AHEAD, 0.0, 0.0)                   # stalled: pushed to the cap
     follower.reset_feedback()                                            # what the navigator does when lost
-    vx = follower.update(100.0, START, 2.0, 0.0, 0.0)[0]
+    vx = follower.update(100.0, START, AHEAD, 0.0, 0.0)[0]
     assert vx == pytest.approx(follower.target_vx)
 
 
 def test_max_speed_caps_a_held_back_robot():
     # In a gantry or against a hand: it doesn't move, however long it is asked to.
     follower = Follower(load_route(COURSE), START, max_speed=0.5)
-    commands = [follower.update(k * DT, START, 2.0, 0.0, 0.0)[0] for k in range(int(20 / DT))]
+    commands = [follower.update(k * DT, START, AHEAD, 0.0, 0.0)[0] for k in range(int(20 / DT))]
     assert max(commands) <= 0.5
 
 
@@ -194,5 +200,5 @@ def test_max_speed_caps_the_route_speed_too():
 def test_without_speed_feedback_the_command_is_the_target():
     follower = Follower(load_route(COURSE), START, speed_feedback=False)
     for k in range(int(10 / DT)):
-        vx, _, wz = follower.update(k * DT, START, 2.0, 0.0, 0.0)
+        vx, _, wz = follower.update(k * DT, START, AHEAD, 0.0, 0.0)
         assert vx == pytest.approx(follower.target_vx) and wz == pytest.approx(follower.target_wz)

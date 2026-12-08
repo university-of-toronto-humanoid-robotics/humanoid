@@ -410,7 +410,14 @@ How to tell a stage is done: on `Flat`, *Mean episode length* at 1000 and *track
 
 Open [`colab/train_g1.ipynb`](colab/train_g1.ipynb) in Colab (File → Open notebook → GitHub, or upload it), pick a GPU runtime, and run the cells top to bottom. It installs the same versions as the Docker image, keeps the runs on your Google Drive, continues after a disconnect, and records a video of the result. It runs the code that is pushed to GitHub, so push first. The notebook says how many robots fit on each Colab GPU.
 
-[`colab/train_blind_recover.ipynb`](colab/train_blind_recover.ipynb) is the same kind of notebook for `G1-Blind-Recover`: it continues `models/g1_walk/model_12400.pt` for 2,000 iterations, with the robots split evenly across flat, ramps, and obstacles. The robot count has to be a multiple of 3 (4095, or 2046 on a free T4).
+[`colab/train_blind_recover.ipynb`](colab/train_blind_recover.ipynb) is the same kind of notebook for `G1-Blind-Recover`: it continues a blind checkpoint (by default `models/g1_walk/model_12400.pt`) for 2,000 iterations, with the robots split evenly across flat, ramps, and obstacles. Set `FROM` to another `model_<N>.pt` with the same 98/113 layout to resume that file, and `START_TERRAIN_LEVEL` to `0`–`9` to put every robot on that curriculum row at the start. The robot count has to be a multiple of 3 (4095, or 2046 on a free T4). It logs to Weights & Biases (`humanoid-locomotion`) using a Colab secret named `WANDB_TOKEN`. From a terminal:
+
+```bash
+python scripts/train.py G1-Blind-Recover \
+  --from models/ft/model_14800.pt \
+  --start-terrain-level 4 \
+  --env.scene.num-envs 4095
+```
 
 ### What the new tasks do differently from the G1-Comp-* ones
 

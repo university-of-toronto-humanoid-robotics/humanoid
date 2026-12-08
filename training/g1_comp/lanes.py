@@ -447,6 +447,21 @@ def split_terrain_levels(
   return out
 
 
+def pin_blind_column(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, name: str) -> None:
+  """Play reset: stay on one column (flat, ramps, or obstacles) and pick a row."""
+  terrain = env.scene.terrain
+  assert terrain is not None and terrain.terrain_origins is not None and terrain.env_origins is not None
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device)
+  column = worlds.BLIND_SPLIT.index(name)
+  num_rows = terrain.terrain_origins.shape[0]
+  terrain.terrain_types[env_ids] = column
+  terrain.terrain_levels[env_ids] = torch.randint(0, num_rows, (len(env_ids),), device=env.device)
+  terrain.env_origins[env_ids] = terrain.terrain_origins[
+    terrain.terrain_levels[env_ids], terrain.terrain_types[env_ids]
+  ]
+
+
 def require_blind_split(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None = None) -> None:
   """Startup check: the three terrains must get the same number of robots."""
   del env_ids

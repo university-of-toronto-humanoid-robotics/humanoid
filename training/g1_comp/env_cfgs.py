@@ -495,17 +495,29 @@ def g1_blind_recover_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   and `upright_recovery` pays for standing back up after a tilt.
   """
   cfg = unitree_g1_flat_env_cfg(play=play)
-  world = worlds.ramp_obstacle_world_cfg()
-  # One terrain type per column. The row curriculum is a separate term, training only.
-  world.curriculum = True
-  if play:
-    world.num_rows = 4
+  # Set by scripts/play.py before this module is imported.
+  column = os.environ.get("G1_PLAY_COLUMN", "")
+  on_course = play and os.environ.get("G1_PLAY_COURSE") == "1"
   assert cfg.scene.terrain is not None
   cfg.scene.terrain.terrain_type = "generator"
-  cfg.scene.terrain.terrain_generator = world
   cfg.scene.terrain.max_init_terrain_level = 0
-  cfg.sim.nconmax = 256
   cfg.sim.njmax = 800
+  if on_course:
+    cfg.scene.terrain.terrain_generator = course_terrains_cfg()
+    cfg.sim.nconmax = 512
+    # One robot against the course boxes. Contacts plus joint limits peaked near 1200.
+    cfg.sim.njmax = 2048
+    # The flat task caps contact-sensor matches at 64. The course's boxes exceed
+    # that (observed about 195), and the overflow segfaults the viewer.
+    cfg.sim.contact_sensor_maxmatch = 512
+  else:
+    world = worlds.ramp_obstacle_world_cfg()
+    # One terrain type per column. The row curriculum is a separate term, training only.
+    world.curriculum = True
+    if play and not column:
+      world.num_rows = 4
+    cfg.scene.terrain.terrain_generator = world
+    cfg.sim.nconmax = 256
 
   old = cfg.commands["twist"]
   assert isinstance(old, UniformVelocityCommandCfg)
@@ -525,13 +537,32 @@ def g1_blind_recover_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     func=mdp.upright_recovery, weight=BLIND_RECOVERY_WEIGHT, params={"min_tilt": BLIND_RECOVERY_TILT}
   )
 
-  spawn = EventTermCfg(
-    func=envs_mdp.reset_root_state_from_flat_patches,
-    mode="reset",
-    params={"patch_name": "spawn", "pose_range": {"yaw": (-math.pi, math.pi)}, "velocity_range": {}},
-  )
+  if on_course:
+    # Course origin is the CAD start. Face -x, toward the door.
+    spawn = EventTermCfg(
+      func=envs_mdp.reset_root_state_uniform,
+      mode="reset",
+      params={"pose_range": {"yaw": (math.pi, math.pi)}, "velocity_range": {}},
+    )
+  else:
+    spawn = EventTermCfg(
+      func=envs_mdp.reset_root_state_from_flat_patches,
+      mode="reset",
+      params={"patch_name": "spawn", "pose_range": {"yaw": (-math.pi, math.pi)}, "velocity_range": {}},
+    )
   events = dict(cfg.events)
-  first = {k: events.pop(k) for k in ("randomize_terrain",) if k in events}
+  if on_course:
+    events.pop("randomize_terrain", None)
+    first = {}
+  elif play and column:
+    events.pop("randomize_terrain", None)
+    first = {
+      "pin_column": EventTermCfg(
+        func=lanes.pin_blind_column, mode="reset", params={"name": column}
+      )
+    }
+  else:
+    first = {k: events.pop(k) for k in ("randomize_terrain",) if k in events}
   events.pop("reset_base", None)
   cfg.events = {**first, "reset_base": spawn, **events, "mark_start": EventTermCfg(
     func=lanes.mark_start, mode="reset"
@@ -543,6 +574,16 @@ def g1_blind_recover_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.events["require_split"] = EventTermCfg(
       func=lanes.require_blind_split, mode="startup"
     )
+    # scripts/train.py sets this before the task is imported. The row is only the
+    # starting point; later resets still promote and demote.
+    if (selected := os.environ.get("G1_TRAIN_START_LEVEL")) is not None:
+      level = int(selected)
+      rows = cfg.scene.terrain.terrain_generator.num_rows
+      if not 0 <= level < rows:
+        raise ValueError(f"G1_TRAIN_START_LEVEL must be 0–{rows - 1}")
+      cfg.events["start_terrain_level"] = EventTermCfg(
+        func=lanes.set_initial_terrain_level, mode="startup", params={"level": level}
+      )
   return cfg
 
 

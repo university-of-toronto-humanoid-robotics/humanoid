@@ -14,15 +14,11 @@ zones:
   - {name: stairs, x: [2.3, 4.4], speed: 0.50, lookahead: 0.30}   # from just past C2: at the first step already walking
 waypoints:
   - {id: S, x: 11.00, y: 4.21, kind: start}                # starting location
-  - {id: P1, x: 10.80, y: 4.65, smooth: false}             # around the open door leaf
-  - {id: P2, x: 10.10, y: 4.65, smooth: false}             # approach the doorway
-  - {id: P3, x: 9.75, y: 4.25, smooth: false}              # doorway centre
+  - {id: P3, x: 9.75, y: 4.25, smooth: false}              # doorway centre; the leaf is swung clear of this line
   - {id: P4, x: 9.38, y: 4.25, smooth: false}              # clear of the doorway
-  - {id: A1, x: 9.10, y: 4.95, kind: goal}                 # step-over, first target
   - {id: A2, x: 8.85, y: 3.45, kind: goal}                 # step-over, second target
-  - {id: B1, x: 6.45, y: 3.45, kind: goal}                 # ramps, first target
-  - {id: B2, x: 7.75, y: 4.98, kind: goal}                 # ramps, second target
-  - {id: P5, x: 6.25, y: 4.98}                             # leave the ramps
+  - {id: B1, x: 6.80, y: 3.45, kind: goal}                 # ramps, south side, 0.35 m closer to A2
+  - {id: P5, x: 6.25, y: 4.98, smooth: false}              # north side, then straight to C1 and the stairs
   - {id: C1, x: 5.48, y: 4.98, kind: goal}                 # flat, first target
   - {id: P6, x: 5.25, y: 4.30}                             # approach the partition
   - {id: P7, x: 4.55, y: 4.30}                             # past the partition

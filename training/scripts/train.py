@@ -44,7 +44,10 @@ from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 from g1_comp.tasks import TASKS
 
 if start_terrain_level is not None and "start_terrain_level" not in load_env_cfg(sys.argv[1]).events:
-  raise SystemExit("--start-terrain-level is supported for the Open height-map and lane tasks")
+  raise SystemExit(
+    "--start-terrain-level is supported for the Open height-map tasks, the lane tasks, "
+    "and G1-Blind-Recover"
+  )
 
 
 # Samples the observation normalizer counts as "already seen" when continuing with
