@@ -9,7 +9,7 @@ The rules give a smaller penalty to a fall the robot recovers from on its own ("
 self-right") than to one that needs people or the gantry. So we want the robot to switch from the walking
 policy to a recovery policy when it is about to fall, or has fallen, and back to walking once it is up.
 
-Today `walk_controller` runs one policy. When the pelvis tilts past `MAX_TILT` (1 rad) it goes to `damp`: the
+Today `walk_controller` runs one policy. When the pelvis tilts past `max_tilt` (0.5 rad since 2026-12-07; it was 1 rad) it goes to `damp`: the
 motors go limp, and stay so until the node restarts.
 
 ## The main decision: switching happens on the robot

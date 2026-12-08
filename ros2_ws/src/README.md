@@ -19,8 +19,9 @@ sim for the real drivers.
 ```
 
 - **`walk_controller`** (`policy/`) runs the trained policy 50 times a second. It sends nothing until
-  `/walk_controller/start`; then it eases into the standing pose and hands over to the policy. `stop`, a fall or a
-  0.1 s gap in `/lowstate` makes it go limp. `/walk_controller/state`: `wait`, `stand`, `walk`, `damp`.
+  `/walk_controller/start`; then it eases into the standing pose and hands over to the policy. `stop`, a fall (tilt past 29°), flailing (a waist or
+  arm joint over 15 rad/s) or a 0.1 s gap in `/lowstate` makes it go limp; joint targets are kept within 0.5 rad of
+  each joint's range. `/walk_controller/state`: `wait`, `stand`, `walk`, `damp`.
 - **The sim also plays the gantry and the operator:** the robot hangs until the controller walks, then the
   scenario's motion script (or a person, or the navigator) drives it.
 - **The head camera** is rendered by the sim as the RealSense driver would publish it. Its depth cloud only goes into

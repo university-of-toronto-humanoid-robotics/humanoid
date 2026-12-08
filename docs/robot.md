@@ -61,8 +61,11 @@ container that carries its own Linux and ROS 2 Jazzy, so the computer's own syst
 
 ```
  wait ──start──► stand (eases into the standing pose over 2 s) ──► walk (the policy is in charge)
-   any state ──stop / no /lowstate for 0.1 s / tipped over──► damp (motors soft; stays soft until relaunched)
+   any state ──stop / no /lowstate for 0.1 s / tilt past 29° / waist or arm joint over 15 rad/s──► damp
+                                                       (motors soft; stays soft until relaunched)
 ```
+In `stand` and `walk` it also keeps every joint target within 0.5 rad of that joint's range. The limits are the
+parameters `max_tilt`, `max_upper_speed` and `target_margin` (`policy/safety.py` says how they were chosen).
 In `wait` our controller sends **nothing** to the motors, so everything before "start" is safe. In `walk`, a zero
 speed command means "balance in place"; with no command for 0.5 s it does the same.
 
@@ -100,10 +103,12 @@ address; it must match what you set in Part 3):
 | File | Setting | Setup A | Setup B |
 |---|---|---|---|
 | `docker/cyclonedds_robot.xml` (A) / `docker/cyclonedds_laptop.xml` (B) | the network card ROS uses | `192.168.123.164` (already set) | your laptop's address |
-| `MID360_config.json`, the four `*_ip` addresses | where the LiDAR sends | `192.168.123.164` (already set) | your laptop's address |
+| `MID360_config.json`, the four `*_ip` addresses in **both** the `MID360` and `Mid360s` sections | where the LiDAR sends | `192.168.123.164` (already set) | your laptop's address |
 | `MID360_config.json`, `"ip"` | the LiDAR's own address | `.120` unless your robot differs | the same |
 
 After editing `MID360_config.json`, rebuild that package (Part 3).
+The file has two sections because newer G1s ship the **Mid-360s** (it reports device type 35, the Mid-360 reports 9).
+The Livox library only talks to a LiDAR whose model has a section, and it uses only the one that matches.
 
 ---
 
@@ -217,8 +222,8 @@ cd ~/humanoid/docker && docker compose -f compose.robot.yaml exec robot bash
 ### 3.4 Setup B: the laptop runs the stack
 
 Do 3.2's Ubuntu part, then point the LiDAR at the laptop: in
-`ros2_ws/src/perception/livox_ros_driver2/config/MID360_config.json` set the four `*_ip` addresses to your laptop's
-address (keep `"ip"` as the LiDAR's), and in a laptop robot shell:
+`ros2_ws/src/perception/livox_ros_driver2/config/MID360_config.json` set the four `*_ip` addresses in both the `MID360` and
+`Mid360s` sections to your laptop's address (keep `"ip"` as the LiDAR's), and in a laptop robot shell:
 ```bash
 cd /workspaces/humanoid/ros2_ws && colcon build --packages-select livox_ros_driver2
 ```
@@ -382,7 +387,7 @@ ros2 bag info <bag>                            # what a recording holds
 | `/lowcmd` ~1000 Hz before our start | Unitree's controller still on | L2 + R2 again; check it prints nothing. **Don't start** |
 | `start` says `no /lowstate yet` | robot not heard | fix `/lowstate` first |
 | Robot shakes or kicks | gains, joint order, IMU | **e-stop**; redo the joint check (step 5); keep the recording |
-| Robot goes limp by itself | `/lowstate` gap over 0.1 s (cable; busy computer), or it tipped over | the launch output says which |
+| Robot goes limp by itself | `/lowstate` gap over 0.1 s (cable; busy computer), tilt past 29°, or a waist or arm joint over 15 rad/s (flailing) | the launch output says which |
 | Keys do nothing | typed at the shell, not in `keyboard_teleop` | run `ros2 run teleop keyboard_teleop` and click into that terminal |
 | `Package 'teleop' not found` | not a robot shell | open one (3.2 / 3.3) |
 | Laptop container won't start: "could not select device driver" | `gpus: all` without an NVIDIA GPU | remove it (3.2) |
