@@ -17,6 +17,9 @@ from policy import g1
 from policy.walk_policy import gravity_in_body
 
 MAX_TILT = 0.5            # rad (29°) of pelvis tilt from upright before going limp
+# On the stairs student: it leans 30-36° climbing healthily (course sim, 2026-12-08), so at 29° it went limp on
+# every climb (0/6 reached the landing); at 40° 4/6 did, and both that didn't were real falls.
+STAIRS_MAX_TILT = 0.7     # rad (40°)
 MAX_UPPER_SPEED = 15.0    # rad/s at any waist or arm joint before going limp
 TARGET_MARGIN = 0.5       # rad a position target may go past its joint's range
 

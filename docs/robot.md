@@ -344,6 +344,21 @@ Stop (step 8), `Ctrl+C` the launch, and relaunch step 3 with
 `policy_type:=rsl_rl_g1_heightmap checkpoint:=/workspaces/humanoid/training/models/g1_open_heightmap/model_10992.pt`.
 It waits for `/height_scan` before walking. Repeat steps 5-10. On flat floor it should behave like the flat policy.
 
+**Two policies, switched while walking (blind walker + stairs student).** Relaunch step 3 adding
+`stairs_policy_type:=student_v4 stairs_checkpoint:=/workspaces/humanoid/training/models/RPL/student/dagger/student_v4_2500.pt`
+(GPU: the student reads `/height_scan`). It starts on the walking policy as usual. While it walks, **TRIANGLE**
+(keyboard `2`) switches to the stairs policy from one step to the next, and **SQUARE** (`1`) back; the speed command
+carries on, and the teleop status line shows the answer. `ros2 service call /walk_controller/use_stairs
+std_srvs/srv/Trigger` does the same; `ros2 topic echo /walk_controller/policy` shows which is active.
+- A switch is refused unless the controller is in `walk`; to the student, also unless `/height_scan` is fresh and
+  you are commanding at least 0.2 m/s forward. The log warns if a control step takes over 20 ms.
+- On the student the tilt limit is 40° (`stairs_max_tilt:=0.7`, rad), not 29°: it leans 30-36° climbing. In
+  the sim, switching about 0.5 m before the first riser at 0.4 m/s and climbing at 0.5 m/s worked best.
+- On the student, don't stop (CIRCLE / space / sticks released) until you're back on the walker (SQUARE): a zero
+  command, or a stale scan (which zeroes it), asks the student to stand still, which it can't do reliably.
+- The student barely trained on standing still and on less than 0.2 m/s forward: **switch while walking forward**
+  (0.3-0.5 m/s) and keep it moving. Sim first: `scenario:=course_teleop_stairs`.
+
 ### 13. Shut down
 1. E-stop (step 8); Safety puts the robot in damping on the remote.
 2. `Ctrl+C` the recording, the driving, then the launch.

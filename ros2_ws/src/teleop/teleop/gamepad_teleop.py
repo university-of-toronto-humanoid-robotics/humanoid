@@ -12,6 +12,7 @@ Controls (as on the Unitree remote: left stick walks, right stick turns):
   OPTIONS                   start: unlock driving (Unitree: START)
   CIRCLE                    stop and lock (Unitree: L2 + B); also stops the navigator
   SHARE                     stop, lock, and stand a fallen robot up (sim testing only)
+  TRIANGLE / SQUARE         switch to the stairs / walking policy, while walking; the sticks carry on
 
 It starts locked, so the robot stands still until OPTIONS is pressed with the
 sticks let go. Letting go
@@ -35,7 +36,8 @@ import sys
 import threading
 import time
 
-from teleop.keyboard_teleop import CMD_TOPIC, LIMITS, PUBLISH_HZ, Command, NavigatorStop, ResetRequest, status_line
+from teleop.keyboard_teleop import (CMD_TOPIC, LIMITS, PUBLISH_HZ, Command, NavigatorStop, PolicySwitch, ResetRequest,
+                                    status_line)
 
 # joy's game_controller_node, which gives every recognised controller (PS4, Xbox,
 # ...) the same standard layout whatever the driver. Left and up are positive, as
@@ -47,7 +49,10 @@ DEFAULTS = {
     'button_start': 6,  # OPTIONS (Xbox: Menu)
     'button_stop': 1,  # CIRCLE (Xbox: B)
     'button_reset': 4,  # SHARE (Xbox: View)
+    'button_stairs': 3,  # TRIANGLE (Xbox: Y): the stairs policy
+    'button_walk': 2,  # SQUARE (Xbox: X): back to the walking policy
 }
+POLICY_BUTTONS = {'button_stairs': 'stairs', 'button_walk': 'walk'}
 DEADZONE = 0.1  # stick travel ignored around the centre, so a resting stick is zero
 INPUT_STATE_TOPIC = '/operator/input_state'
 JOY_TIMEOUT = 0.5  # s without a controller message before the robot is stopped
@@ -92,6 +97,8 @@ class Gamepad:
         self.reset_wanted = False
         self.stop_held = False
         self.stop_wanted = False
+        self.policy_held = {button: False for button in POLICY_BUTTONS}
+        self.policy_wanted: str | None = None
 
     def update(self, axes, buttons, now: float) -> None:
         def pressed(name: str) -> bool:
@@ -108,6 +115,10 @@ class Gamepad:
         if pressed('button_stop') and not self.stop_held:  # once per press: also stops the navigator
             self.stop_wanted = True
         self.stop_held = pressed('button_stop')
+        for button, policy in POLICY_BUTTONS.items():  # once per press; driving carries on
+            if pressed(button) and not self.policy_held[button]:
+                self.policy_wanted = policy
+            self.policy_held[button] = pressed(button)
         if pressed('button_stop'):  # stop wins if both are held
             self.locked = True
         elif pressed('button_start') and self.centred():
@@ -118,6 +129,11 @@ class Gamepad:
     def take_stop(self) -> bool:
         """Whether CIRCLE was pressed since the last call."""
         wanted, self.stop_wanted = self.stop_wanted, False
+        return wanted
+
+    def take_policy(self) -> str | None:
+        """The policy asked for (TRIANGLE: 'stairs', SQUARE: 'walk') since the last call, if any."""
+        wanted, self.policy_wanted = self.policy_wanted, None
         return wanted
 
     def take_reset(self) -> bool:
@@ -182,6 +198,7 @@ def main() -> None:
     node.create_subscription(Float32, '/g1/tilt', on_tilt, 10)
     reset = ResetRequest(node)
     nav_stop = NavigatorStop(node)
+    switch = PolicySwitch(node)
     node.create_subscription(Joy, '/joy', lambda m: pad.update(m.axes, m.buttons, time.monotonic()), 10)
     # LOCKED / DRIVING / NO CONTROLLER, for the operator console: on every change, and once a second.
     input_pub = node.create_publisher(String, INPUT_STATE_TOPIC, 10)
@@ -203,7 +220,8 @@ def main() -> None:
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
-    print('  left stick: walk    right stick: turn    OPTIONS: start    CIRCLE: stop    SHARE: reset    Ctrl+C: quit\n')
+    print('  left stick: walk    right stick: turn    OPTIONS: start    CIRCLE: stop    SHARE: reset    Ctrl+C: quit')
+    print('  TRIANGLE: stairs policy    SQUARE: walking policy    (while walking; the sticks carry on)\n')
     show = sys.stdout.isatty()
     period = 1.0 / PUBLISH_HZ
     try:
@@ -216,6 +234,8 @@ def main() -> None:
                 reset.request()
             if pad.take_stop():
                 nav_stop.request()
+            if (policy := pad.take_policy()) is not None:
+                switch.request(policy)
             cmd = pad.command(now)
             publish(cmd)
             note = pad.note(now)
@@ -226,7 +246,8 @@ def main() -> None:
                 age = None if state['seen'] is None else now - state['seen']
                 others = max(0, node.count_publishers(CMD_TOPIC) - 1)
                 line = status_line(cmd, state['velocity'], state['tilt'], age, others)
-                sys.stdout.write('\r\033[K' + line + ' | ' + (reset.note() or pad.note(now)))
+                notes = [reset.note() or pad.note(now), switch.note()]
+                sys.stdout.write('\r\033[K' + line + ' | ' + ' | '.join(n for n in notes if n))
                 sys.stdout.flush()
     except KeyboardInterrupt:
         pass

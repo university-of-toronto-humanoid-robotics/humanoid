@@ -121,3 +121,16 @@ def test_stop_button_asks_once_per_press_to_stop_the_navigator():
     pad.update(axes(), buttons(), now=0.15)
     pad.update(axes(), buttons(STOP), now=0.2)
     assert pad.take_stop()
+
+
+def test_policy_buttons_ask_once_per_press_and_keep_driving():
+    stairs, walk = DEFAULTS['button_stairs'], DEFAULTS['button_walk']
+    pad = Gamepad(dict(DEFAULTS))
+    pad.update(axes(), buttons(START), now=0.0)
+    assert pad.take_policy() is None
+    for t in (0.1, 0.15, 0.2):  # TRIANGLE held for three messages, while walking forward
+        pad.update(axes(forward=0.5), buttons(stairs), now=t)
+    assert pad.take_policy() == 'stairs' and pad.take_policy() is None
+    assert not pad.locked and pad.command(0.2).x > 0  # still driving
+    pad.update(axes(forward=0.5), buttons(walk), now=0.25)
+    assert pad.take_policy() == 'walk'

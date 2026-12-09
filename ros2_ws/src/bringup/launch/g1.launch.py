@@ -3,6 +3,8 @@
   ros2 launch bringup g1.launch.py                                  # sim, scenario room_walk
   ros2 launch bringup g1.launch.py scenario:=room_stairs_heightmap scan:=elevation_map
   ros2 launch bringup g1.launch.py sim:=false policy_type:=rsl_rl_g1_heightmap checkpoint:=/path/model.pt
+  ros2 launch bringup g1.launch.py sim:=false policy_type:=rsl_rl_g1_flat checkpoint:=/path/blind.pt \
+      stairs_policy_type:=student_v4 stairs_checkpoint:=/path/student_v4_2500.pt   # switch: teleop TRIANGLE or 2
 
 sim picks what plays the hardware, and nothing else:
   sim:=true    mujoco_g1_walk_sim: MuJoCo's motors, pelvis IMU and Mid-360
@@ -52,6 +54,8 @@ def setup(context):
 
     sim = arg('sim').lower() == 'true'
     policy_type, checkpoint, scan = arg('policy_type'), arg('checkpoint'), arg('scan')
+    stairs_type, stairs_checkpoint = arg('stairs_policy_type'), arg('stairs_checkpoint')
+    stairs_max_tilt = float(arg('stairs_max_tilt'))
     allow_reset = False   # walk_controller's ~/reset: only for sim testing, never on the robot
     if sim:
         # The scenario names the policy that suits its terrain; the arguments override it.
@@ -61,12 +65,17 @@ def setup(context):
         policy_type = policy_type or policy['type']
         checkpoint = checkpoint or in_repo(policy['checkpoint'])
         scan = scan or policy.get('scan', 'elevation_map')
+        stairs = scenario.get('stairs_policy') or {}
+        stairs_type = stairs_type or stairs.get('type', '')
+        stairs_checkpoint = stairs_checkpoint or (in_repo(stairs['checkpoint']) if 'checkpoint' in stairs else '')
     else:
         scan = scan or 'elevation_map'
         if not policy_type or not checkpoint:
             raise RuntimeError('On the real robot, pass policy_type:= and checkpoint:=')
         if scan != 'elevation_map':
             raise RuntimeError('The true terrain only exists in the sim: use scan:=elevation_map')
+    if bool(stairs_type) != bool(stairs_checkpoint):
+        raise RuntimeError('The stairs policy needs both stairs_policy_type:= and stairs_checkpoint:=')
     if scan not in SCAN_TOPICS:
         raise RuntimeError(f'Unknown scan "{scan}": use elevation_map or true_terrain')
     time = {'use_sim_time': sim}
@@ -160,6 +169,8 @@ def setup(context):
             executable='walk_controller',
             output='screen',
             parameters=[time, {'policy_type': policy_type, 'checkpoint': checkpoint,
+                               'stairs_policy_type': stairs_type, 'stairs_checkpoint': stairs_checkpoint,
+                               'stairs_max_tilt': stairs_max_tilt,
                                'scan_topic': SCAN_TOPICS[scan], 'allow_reset': allow_reset}],
         ),
         # The operator's status line (ros2_ws/src/teleop): tilt and measured speed, from /lowstate and FAST-LIO.
@@ -185,9 +196,18 @@ def generate_launch_description():
         DeclareLaunchArgument('scenario', default_value='room_walk',
                               description='Sim only: a name from sim/scenarios, or a path to a scenario file'),
         DeclareLaunchArgument('policy_type', default_value='',
-                              description='rsl_rl_g1_flat or rsl_rl_g1_heightmap. Sim: defaults to the scenario\'s'),
+                              description='rsl_rl_g1_flat, rsl_rl_g1_heightmap or student_v4. Sim: defaults to the scenario\'s'),
         DeclareLaunchArgument('checkpoint', default_value='',
                               description='Path to the policy checkpoint. Sim: defaults to the scenario\'s'),
+        DeclareLaunchArgument('stairs_policy_type', default_value='',
+                              description='Optional second policy, switched to while walking with '
+                                          '/walk_controller/use_stairs (teleop: TRIANGLE or 2). Sim: defaults to '
+                                          'the scenario\'s stairs_policy'),
+        DeclareLaunchArgument('stairs_checkpoint', default_value='',
+                              description='Path to the stairs policy\'s checkpoint'),
+        DeclareLaunchArgument('stairs_max_tilt', default_value='0.7',
+                              description='rad of pelvis tilt before going limp while on the stairs policy (the '
+                                          'walking policy keeps 0.5). It leans 30-36 degrees climbing'),
         DeclareLaunchArgument('scan', default_value='',
                               description='Where a height-map policy\'s terrain scan comes from: elevation_map '
                                           '(as on the robot) or, sim only, true_terrain'),

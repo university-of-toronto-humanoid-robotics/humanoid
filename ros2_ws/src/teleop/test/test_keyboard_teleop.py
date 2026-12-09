@@ -1,4 +1,4 @@
-from teleop.keyboard_teleop import LIMITS, Command, status_line
+from teleop.keyboard_teleop import LIMITS, POLICY_KEYS, Command, status_line
 
 
 def test_keys_nudge_and_stop():
@@ -45,3 +45,10 @@ def test_status_line():
     assert 'actual x +0.48' in ok and 'tilt' in ok
     assert 'FALLEN' in status_line(cmd, (0, 0, 0), 80.0, 0.1, 0)
     assert 'other /cmd_vel' in status_line(cmd, (0, 0, 0), 0.0, 0.1, 1)
+
+
+def test_policy_keys_name_walk_controllers_services():
+    assert POLICY_KEYS == {'1': 'walk', '2': 'stairs'}
+    cmd = Command(x=0.3)
+    assert not cmd.press('2')    # not a speed key: the speed command carries on
+    assert cmd.x == 0.3
